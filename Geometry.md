@@ -1,8 +1,8 @@
 # Geometry
 
-`core/buffer_geometry.mojo`, `core/buffer_attribute.mojo`, `core/geometry_store.mojo` and `geometries/`. A `BufferGeometry` holds named vertex attributes and an optional index. Seven builders make a box, a sphere, a plane, a circle, a ring, a cylinder and a cone.
+`core/buffer_geometry.mojo`, `core/buffer_attribute.mojo`, `core/geometry_store.mojo` and `geometries/`. A `BufferGeometry` holds named vertex attributes and an optional index. Nine builders make a box, a sphere, a plane, a circle, a ring, a cylinder, a cone, a torus and a torus knot.
 
-three.js: `BufferGeometry`, `BufferAttribute`, `BoxGeometry`, `SphereGeometry`, `PlaneGeometry`, `CircleGeometry`, `RingGeometry`, `CylinderGeometry`, `ConeGeometry`.
+three.js: `BufferGeometry`, `BufferAttribute`, `BoxGeometry`, `SphereGeometry`, `PlaneGeometry`, `CircleGeometry`, `RingGeometry`, `CylinderGeometry`, `ConeGeometry`, `TorusGeometry`, `TorusKnotGeometry`.
 
 ## BufferAttribute
 
@@ -98,6 +98,8 @@ var pipe = cylinder(Length(1.0, METER), Length(1.0, METER), Length(2.0, METER), 
 
 A cylinder stands on the y axis, centered on the origin. The first radius is at the top and the second at the bottom. Different radii make a frustum. The side comes first, in rows from the top down, one vertex per segment around and one more for the seam. A cap follows at each end unless `open_ended` is true. Each cap has one center vertex per segment, as in three.js.
 
+The side's triangles come column by column, in three.js's order. The caps are the only closing faces. A partial sweep leaves its two cut faces open, as in three.js.
+
 Side normals lean with the side, so a frustum shades smoothly. Cap normals point along the axis. `u` runs once around the side. `v` runs from one at the top to zero at the bottom. Each cap maps the square around it onto the image.
 
 The sweep starts at +z and runs toward +x, as in three.js. The circle starts at +x instead. A shorter sweep makes a section with open sides.
@@ -110,6 +112,25 @@ var spike = cone(Length(1.0, METER), Length(2.0, METER), 32)
 
 A cone is a cylinder with a top radius of zero. Its point is at +y. The point has one vertex per segment, each with its own normal. A cylinder with a bottom radius of zero is a cone the other way up. An end with no radius gets no cap.
 
+## Torus
+
+```mojo
+var ring = torus(Length(2.0, METER), Length(0.5, METER), 12, 48)   # radius, tube, around the tube, along it
+var bend = torus(Length(2.0, METER), Length(0.5, METER), 12, 48, Angle(90.0, DEGREE))
+```
+
+A tube bent around a circle in the xy plane, centered on the origin. The first radius runs from the center to the middle of the tube. The second is the tube's own. Vertices run in rows, one row per step around the tube, one vertex per step along it and one more for the seam. Each normal points away from the middle of the tube, so the shading is smooth. `u` runs along the tube and `v` around it.
+
+The arc runs from +x toward +y. A full turn is the default. A shorter arc makes a bent pipe with open ends.
+
+## Torus knot
+
+```mojo
+var trefoil = torus_knot(Length(2.0, METER), Length(0.4, METER), 64, 8, 2, 3)   # radius, tube, along, around, p, q
+```
+
+A tube bent around a knot that winds `p` times around the axis and `q` times through the hole. The curve is three.js's. It lies between half and one and a half of the radius from the axis. Vertices run in rings along the curve, one vertex per step around the tube and one more for the seam. Each ring is built in three.js's frame, so a texture lands as it does there.
+
 ## Errors
 
 - A negative or zero extent raises.
@@ -119,5 +140,7 @@ A cone is a cylinder with a top radius of zero. Its point is at +y. The point ha
 - A ring needs a positive inner radius, a larger outer radius, three segments around and one across.
 - A cylinder needs a positive height, radii that are not negative and not both zero, three segments around and one down the side.
 - A cone needs a positive radius and a positive height.
+- A torus needs positive radii and three segments each way.
+- A torus knot needs positive radii, three segments each way, and `p` and `q` of at least one.
 - A sweep must be positive and at most one turn.
 - An index entry beyond the last vertex raises.

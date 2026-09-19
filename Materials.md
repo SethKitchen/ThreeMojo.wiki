@@ -4,7 +4,9 @@
 
 ![A white highlight follows the camera around a red sphere](out/phong.png)
 
-three.js: `Material`, `MeshLambertMaterial`, `MeshPhongMaterial`, `MeshToonMaterial`, `MeshMatcapMaterial`, `MeshBasicMaterial`, `MeshNormalMaterial`, `MeshDepthMaterial`, `side`, `opacity`, `transparent`, `map`, `emissive`, `emissiveIntensity`, `emissiveMap`, `specular`, `shininess`, `alphaMap`, `alphaTest`, `gradientMap`, `matcap`.
+three.js: `Material`, `MeshLambertMaterial`, `MeshPhongMaterial`, `MeshToonMaterial`, `MeshMatcapMaterial`, `MeshBasicMaterial`, `MeshNormalMaterial`, `MeshDepthMaterial`, `LineBasicMaterial`, `LineDashedMaterial`.
+
+Properties: `side`, `opacity`, `transparent`, `map`, `emissive`, `emissiveIntensity`, `emissiveMap`, `specular`, `shininess`, `alphaMap`, `alphaTest`, `gradientMap`, `matcap`, `wireframe`, `dashSize`, `gapSize`, `scale`.
 
 ## Construct one
 
@@ -23,8 +25,9 @@ Material(color, emissive=Color(255, 255, 255), emissive_intensity=0.5, emissive_
 | `color` | `Color` | required | The base color, as authored in sRGB. |
 | `map` | `TextureId` | `NO_TEXTURE` | The texture that multiplies the color. |
 | `side` | `Side` | `FRONT_SIDE` | Which faces are drawn. |
-| `opacity` | `Float32` | `1.0` | One is opaque. Less shows what is behind. |
-| `blending` | `Optional[Blending]` | inferred | `OPAQUE` or `BLEND`. |
+| `opacity` | `Float32` | `1.0` | One is opaque. Less shows what is behind, when `transparent`. |
+| `blending` | `Optional[Blending]` | follows `transparent` | `OPAQUE` or `BLEND`. |
+| `transparent` | `Bool` | `False` | Whether the surface blends over what is behind it, three.js's `transparent`. |
 | `kind` | `MaterialKind` | `LAMBERT` | Lit, unlit, or showing data. |
 | `emissive` | `Color` | black | Light the surface gives off, as authored in sRGB. |
 | `emissive_intensity` | `Float32` | `1.0` | Scales `emissive`. |
@@ -36,6 +39,10 @@ Material(color, emissive=Color(255, 255, 255), emissive_intensity=0.5, emissive_
 | `shininess` | `Float32` | `0.0` | How tight that highlight is. |
 | `gradient_map` | `TextureId` | `NO_TEXTURE` | The ramp a `TOON` surface steps through. |
 | `matcap` | `TextureId` | `NO_TEXTURE` | The image a `MATCAP` surface is looked up in. |
+| `wireframe` | `Bool` | `False` | Draw the lines of the triangles rather than fill them. |
+| `dash_size` | `Length` | zero | How long each dash of a line is. See [dashed lines](Lines#dashed-lines). |
+| `gap_size` | `Length` | zero | How long the gap after each dash is. Zero is a solid line. |
+| `dash_scale` | `Float32` | `1.0` | What the distance along the line is multiplied by first. |
 
 ## Side
 
@@ -45,7 +52,7 @@ Material(color, emissive=Color(255, 255, 255), emissive_intensity=0.5, emissive_
 | `BACK_SIDE` | Faces that point away. The inside of a closed mesh. |
 | `DOUBLE_SIDE` | Both. Use it for an open surface. |
 
-A face seen from behind is lit with its normal flipped. A mirrored mesh, with a negative world determinant, keeps the same convention.
+A `DOUBLE_SIDE` face seen from behind is lit with its normal flipped. This is three.js's rule: its shader flips the normal under `DOUBLE_SIDED` and nowhere else. A `BACK_SIDE` face keeps the normal it was given. three.js turns the winding round for `BackSide`, not the normal. The inside of a box lit from outside is bright on the wall the light reaches through and dark on the wall it sees. A mirrored mesh, with a negative world determinant, keeps the same convention.
 
 ## Kind
 
@@ -53,7 +60,7 @@ A face seen from behind is lit with its normal flipped. A mirrored mesh, with a 
 |---|---|---|
 | `LAMBERT` | `MeshLambertMaterial` | The lights reach the surface. |
 | `PHONG` | `MeshPhongMaterial` | Lit, and with a highlight that follows the camera. |
-| `BASIC` | `MeshBasicMaterial` | The color and texture show as they are. |
+| `BASIC` | `MeshBasicMaterial`, `LineBasicMaterial` | The color and texture show as they are. The kind a [line](Lines) is drawn with. |
 | `NORMALS` | `MeshNormalMaterial` | The normal the camera sees, as a color. |
 | `DEPTH` | `MeshDepthMaterial` | How far away the surface is, as a gray. |
 
@@ -91,9 +98,9 @@ Only the lights that have a direction make one. An ambient light has none, and a
 
 `blinn_phong(toward_light, toward_eye, normal, specular, shininess)` is the arithmetic, in `lights/lighting.mojo`. The GPU kernel calls the same function. `Lighting.specular_at(normal, position, specular, shininess)` sums it over the lights.
 
-### One difference from three.js
+### The reciprocal of pi
 
-three.js divides both its diffuse and its specular term by pi. The diffuse term here does not, so the specular term drops the same factor. That keeps the ratio of highlight to diffuse exactly three.js's, which is what decides how a surface looks. See the module docstring in `lights/lighting.mojo`.
+three.js divides both its diffuse and its specular term by pi, and so does this: `Lighting` scales every sum of arriving light by `RECIPROCAL_PI`. A white surface square on to a white light of intensity one reflects a third of it. A light meant to read as full white has an intensity of about three, as in three.js's own examples. See [Lights](Lights#units).
 
 The highlight can exceed one. That is what a highlight is. Set a tone mapping curve to bring it back. See [Render target](Render-target-and-framebuffer#tone-mapping).
 
@@ -220,7 +227,7 @@ Both take `side`, `opacity` and `blending`, and nothing else. A depth material a
 
 The normal is the one the camera sees, three.js's `vNormal`, not the one the world sees. Moving the camera changes the colors of a surface that never moved. The renderer carries each normal through the view matrix for this material alone.
 
-A face seen from behind shows its normal flipped, as it is lit flipped. The normal is made unit length at every fragment, as it is for a lit surface. A geometry with no normals falls back to its face normal.
+A `DOUBLE_SIDE` face seen from behind shows its normal flipped, as it is lit flipped. A `BACK_SIDE` face shows the normal it was given. The normal is made unit length at every fragment, as it is for a lit surface. A geometry with no normals falls back to its face normal.
 
 ### Depth
 
@@ -236,7 +243,7 @@ Neither shader reads a color, an emissive term or the vertex colors. A material 
 
 Neither is lit, fogged nor tone mapped. A veil of light over a normal, or a curve that compresses it, would make the image lie about its own numbers. Both rasterizers decide this per pixel. See [Why a normal is not a color](Why-a-normal-is-not-a-color).
 
-Neither can blend. One pixel holds its own bytes or the scene's light. A mixture of the two is neither. So a `NORMALS` or `DEPTH` material whose blending resolves to `BLEND` is refused, stated or inferred from an opacity below one. Both rasterizers refuse a blended data triangle as well, from the same function. That is what lets `RenderTarget.blend` say a mixture is always light.
+Neither can blend. One pixel holds its own bytes or the scene's light. A mixture of the two is neither. So a `NORMALS` or `DEPTH` material whose blending resolves to `BLEND` is refused, stated or taken from `transparent`. Both rasterizers refuse a blended data triangle as well, from the same function. That is what lets `RenderTarget.blend` say a mixture is always light.
 
 ## Vertex colors
 
@@ -316,11 +323,38 @@ The test reaches every kind, a translucent surface and a data material included.
 
 The comparison is strict, as three.js's is. A fragment whose alpha equals the test survives.
 
+## Wireframe
+
+`wireframe=True` draws the lines of a surface's triangles rather than filling them, three.js's `material.wireframe`.
+
+```mojo
+var wire = Material(Color(120, 220, 255), kind=BASIC, wireframe=True)
+scene.add_mesh(Mesh(shape, assets.materials.add(wire), node))
+```
+
+The mesh goes through the pipeline every other mesh goes through: morph, skin, instance, cull, transform. It then assembles its own triangle edges as segments rather than filling them. A wireframe of a morphed, skinned or instanced mesh therefore needs no further word about any of the three. The segments are drawn by the [line pass](Lines).
+
+The edges come from the mesh, not from the filled triangles. Cutting prepared fill into lines looks equivalent and is not. Clipping a triangle leaves a polygon that has to be fanned. The fan's diagonal and the cut along the near plane both become edges the mesh never had. Each edge is clipped with `clip_segment` instead.
+
+A wireframe is submitted as lines, so it has no facing. A front-sided wireframe shows its far side, as three.js's does.
+
+The kind must be `BASIC` and there must be no map. A line has no surface, so it has no normal for a light to reach and no coordinate to sample an image at. A lit or mapped wireframe is refused rather than drawn with one of the two quietly dropped.
+
+An edge shared by two triangles is drawn once. `triangle_edges` pairs them by vertex index, as three.js's `getWireframeAttribute` does. Drawing it twice is not free even though it is the same pixels: a blended segment drawn over itself is twice as opaque.
+
+To keep only the edges that show the shape, build a geometry with [`edges_geometry`](Geometry#edges-and-wireframes) and draw it with a `Line`.
+
+## Dashes
+
+`line_dashed_material(color)` is three.js's `LineDashedMaterial`: a `BASIC` material with a dash of three, a gap of one and a scale of one. `Material(color, kind=BASIC, dash_size=..., gap_size=...)` spells the same material out. Only a line reads the dashes. See [dashed lines](Lines#dashed-lines) for what they measure and where they are refused.
+
 ## Opacity and blending
 
-`opacity` below one, or a color with alpha below 255, makes the material blend. A blended surface tests depth without writing it, and the renderer draws it after every opaque mesh, furthest first.
+`transparent=True` makes the material blend, as in three.js. A blended surface tests depth without writing it, and the renderer draws it after every opaque mesh, furthest first. Its alpha is `opacity` times the color's alpha, the texture's alpha and the alpha map.
 
-Pass `blending=BLEND` when a texture's own alpha needs blending and the material looks opaque. Pass `blending=OPAQUE` to force an opaque draw. A `NORMALS` or `DEPTH` material must be opaque either way.
+A material that is not `transparent` is drawn opaque whatever its opacity or its maps say. Every fragment is written with an alpha of one, as three.js's `opaque_fragment` writes it. The opacity and the maps still feed the alpha test. A `DEPTH` material keeps its opacity as its alpha, as three.js's does.
+
+Pass `blending=BLEND` or `blending=OPAQUE` to state the policy outright. A `NORMALS` or `DEPTH` material must be opaque either way.
 
 | Method | Meaning |
 |---|---|
@@ -334,7 +368,8 @@ Pass `blending=BLEND` when a texture's own alpha needs blending and the material
 | `has_alpha_map() -> Bool` | `alpha_map != NO_TEXTURE`. |
 | `is_alpha_tested() -> Bool` | `alpha_test > 0`. |
 | `is_textured() -> Bool` | `map != NO_TEXTURE`. |
-| `is_transparent() -> Bool` | `blending == BLEND`. |
+| `is_transparent() -> Bool` | `blending == BLEND`, which follows `transparent` unless stated. |
+| `is_dashed() -> Bool` | `gap_size` is above zero. A dash with no gap is a solid line. |
 | `is_emissive() -> Bool` | Whether the emissive color at its intensity adds any light. |
 | `emissive_light() -> FloatColor` | The emissive color decoded to linear light, times the intensity. |
 
@@ -356,6 +391,10 @@ The constructor raises for:
 - A matcap on a kind that is not `MATCAP`, or a matcap id below zero that is not `NO_TEXTURE`.
 - An emissive term on an unlit material, which is a `BASIC` or a `MATCAP` one.
 - A `NORMALS` or `DEPTH` material whose blending resolves to `BLEND`, stated or inferred.
+- A wireframe on a kind that is not `BASIC`, or beside a map or an alpha map.
+- A dash or a gap that is negative or not finite, or a dash scale that is not finite.
+- A gap with no dash before it, which would draw nothing.
+- Dashes on a kind that is not `BASIC`, or on a wireframe.
 
 `Renderer.prepare` raises for an emissive map that reads its alpha as coverage.
 - A `Side`, `Blending` or `MaterialKind` that is none of its named values. The type stops a bare integer at compile time. `is_valid` stops `Side(99)` at run time.
@@ -368,7 +407,7 @@ The constructor raises for:
 
 ```mojo
 var glass = assets.materials.add(
-    Material(Color(255, 80, 80), NO_TEXTURE, DOUBLE_SIDE, 0.45)
+    Material(Color(255, 80, 80), NO_TEXTURE, DOUBLE_SIDE, 0.45, transparent=True)
 )
 var sky = assets.materials.add(Material(Color(120, 170, 255), kind=BASIC))
 ```

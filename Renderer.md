@@ -1,6 +1,6 @@
 # Renderer
 
-`renderers/renderer.mojo`. The `Renderer` turns a scene, its assets and a camera into an image. `prepare` makes screen-space triangles. `render` also fills them on the CPU.
+`renderers/renderer.mojo`. The `Renderer` turns a scene, its assets and a camera into an image. `prepare` makes screen-space triangles and `prepare_lines` makes screen-space segments. `render` also fills them on the CPU.
 
 ![A cube leaves the frustum and vanishes, then returns](out/culling.png)
 
@@ -21,11 +21,19 @@ var fast = Renderer(1280, 720, workers=available_workers())
 | `set_shading(mode)` | What a fragment's color comes from. See below. |
 | `set_tone_mapping(mode, exposure=1.0)` | The curve that compresses the light for a display. See below. |
 | `prepare(scene, assets, camera) -> List[RasterVertex]` | Transform, clip and project every mesh. |
-| `render(scene, assets, camera) -> Framebuffer` | `prepare`, then rasterize and resolve. |
+| `prepare_lines(scene, assets, camera) -> List[RasterVertex]` | The same for the scene's [lines](Lines) and wireframes. |
+| `prepare_frame(scene, assets, camera) -> Frame` | Both lists, and the one order both rasterizers draw them in. See [Lines](Lines#two-lists-one-order). |
+| `render(scene, assets, camera) -> Framebuffer` | Both passes, then rasterize and resolve. |
+| `render_into(target, scene, assets, camera)` | The same into a target of the renderer's size, cleared first, resolved by the caller. See below. |
+| `tone_curve() -> ToneMapping` | The curve `render` resolves through: the one set, or none in the uv view. |
+| `set_viewport(rect)` | Where the image lands on the target. See below. |
+| `set_scissor(rect)`, `set_scissor_test(enabled)` | Which pixels a draw may touch, and whether that is enforced. See below. |
 | `available_workers() -> Int` | One per logical core. |
 | `camera_position(scene, camera) -> Vector3` | Where the camera stands, in world space. |
 | `toward_camera(scene, camera) -> Vector3` | The one direction toward it, or `PERSPECTIVE_VIEW`. |
 | `camera_up(scene, camera) -> Vector3` | Which way is up for it, in world space. |
+
+The two passes are separate because almost nothing a triangle carries applies to a line. `render` fills the triangles and then draws the segments over them, depth tested against them. See [Lines](Lines).
 
 `scene.update()` must run before `prepare` or `render`. The renderer reads world matrices and does not recompute them.
 
@@ -59,13 +67,15 @@ Leave out every group whose node shares no layer with the camera. Then leave out
 4. Clip each triangle against the near and far planes.
 5. Project each corner to pixels and keep `1 / w`.
 6. Cull faces that the material's `side` does not draw.
-7. Flip the normal of a face seen from behind.
+7. Flip the normal of a `DOUBLE_SIDE` face seen from behind. A `BACK_SIDE` face keeps its normal, as in three.js.
 
 The output is one flat list, three `RasterVertex` per triangle. Both rasterizers consume it. See [Rasterization](Rasterization).
 
 ## Draw order
 
 Opaque draws come first, nearest first. Translucent draws follow, furthest first. The order is per draw, by the depth of its own placed origin. An instance sorts where it is, not where its node is, so a translucent mesh between two instances of a group falls between them. Only the draws the camera makes are sorted. See [Why transparency is sorted](Why-transparency-is-sorted).
+
+`prepare_frame` sorts lines and wireframes into the same order. A translucent line falls between the translucent surfaces on either side of it. See [Lines](Lines#two-lists-one-order).
 
 ## Frustum culling
 
@@ -81,13 +91,45 @@ Each instance of an instanced or batched mesh is tested on its own, with the ins
 
 ## What render does
 
-`render` calls `prepare`, then resolves the lights once for the frame with `Lighting(scene, camera.visible_layers(), camera_position(scene, camera), toward_camera(scene, camera))`. A light on a layer the camera does not watch lights nothing. The camera's position goes with the lights because a `PHONG` material measures its highlight from there. See [Lights](Lights#lighting).
+`render` calls `prepare_frame`, then resolves the lights once for the frame with `Lighting(scene, camera.visible_layers(), camera_position(scene, camera), toward_camera(scene, camera))`. A light on a layer the camera does not watch lights nothing. The camera's position goes with the lights because a `PHONG` material measures its highlight from there. See [Lights](Lights#lighting).
 
 `toward_camera` goes with it because a parallel projection has one direction toward the camera for every surface. It asks `Matrix4.is_affine()` of the projection matrix. A converging projection has a bottom row that is not (0, 0, 0, 1), and `toward_camera` returns `PERSPECTIVE_VIEW` for it. A parallel one returns the camera's own world +z axis, made unit length. See [Lights](Lights#which-way-the-camera-lies).
 
 `camera_up` goes with them for a `MATCAP` surface, which is looked up in the camera's own frame. It is the view space +y axis carried back into the world. Every projection answers the same way. See [Materials](Materials#matcap).
 
-It resolves the scene's fog for the camera with `FogView(scene.fog, view)`. See [Fog](Fog). Then it rasterizes the triangles and resolves the image through the tone mapping curve.
+It resolves the scene's fog for the camera with `FogView(scene.fog, view)`. See [Fog](Fog). Then it rasterizes the frame with `rasterize_frame`, in the frame's order, and resolves the image through the tone mapping curve.
+
+## Viewport and scissor
+
+`set_viewport(rect)` puts the camera's image in a rectangle of the target, three.js's `setViewport`. `set_scissor(rect)` and `set_scissor_test(True)` keep every draw inside a rectangle, three.js's `setScissor` and `setScissorTest`. A `Rect` is a corner and a size, and the corner counts up from the bottom left, as three.js's does.
+
+```mojo
+from render.rect import Rect
+
+renderer.set_viewport(Rect(0, 0, 160, 240))
+renderer.set_scissor(Rect(0, 0, 160, 240))
+renderer.set_scissor_test(True)
+```
+
+The viewport is folded into the screen matrix by `prepare` and `prepare_lines`. The projection is mapped onto the rectangle rather than onto the whole target. The image is squeezed or stretched to the rectangle's size, as three.js's is. A viewport hanging off the target is allowed: the pixels it puts outside are not drawn. A viewport must hold at least one pixel.
+
+The scissor is enforced by the render target on the CPU and by the kernel on the GPU. Both ask `Rect.contains_pixel`, so they agree about every edge. A pixel outside is neither cleared nor drawn. With the test off, the default, the scissor is kept and ignored. A scissor must lie wholly inside the target.
+
+A split screen is two cameras, two viewports and two scissors drawing into one target. `render_into` draws into a target you hold, clearing the scissor alone to the background, so a second draw leaves the first's pixels. Resolve the target once, through `tone_curve`:
+
+```mojo
+var target = RenderTarget(WIDTH, HEIGHT, Color(0, 0, 0))
+renderer.set_scissor_test(True)
+renderer.set_viewport(left)
+renderer.set_scissor(left)
+renderer.render_into(target, scene, assets, perspective)
+renderer.set_viewport(right)
+renderer.set_scissor(right)
+renderer.render_into(target, scene, assets, top_view)
+var image = target.resolve(renderer.workers, renderer.tone_curve(), renderer.tone_mapping_exposure)
+```
+
+`GpuRenderer.draw` takes the same `scissor`, and its device target keeps its pixels between draws the same way. See [GPU backend](GPU-backend#gpurenderer). `examples/split.mojo` draws a split screen.
 
 ## Workers
 
@@ -110,6 +152,10 @@ A mesh the camera's layers or frustum leave out is not checked.
 
 `render` also raises when `scene.fog` holds an unknown kind or an inside-out range.
 
+`set_viewport` raises for a rectangle with no pixel. `set_scissor` raises for one that reaches outside the target. `render_into` raises for a target that is not the renderer's size.
+
 ## Performance
 
-`make bench-scene` times each stage on a sphere of twelve thousand triangles. At 1280 by 720 with 24 workers a frame takes about 19 milliseconds. `prepare` is single threaded and is the largest stage.
+`make bench-scene` times each stage on its own on a sphere of twelve thousand triangles. At 1280 by 720 with 16 workers a frame takes about 6 milliseconds on an Apple M4 Max. The rasterizer is the largest stage. `prepare` is single threaded and takes about half a millisecond. A triangle wholly inside the depth range skips the clipper, and the corner list is sized once per draw.
+
+The resolve encodes the clear color once and copies it to every pixel that still holds it. A frame that is mostly background pays for the pixels that are not.

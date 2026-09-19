@@ -1,6 +1,6 @@
 # Geometry
 
-`core/buffer_geometry.mojo`, `core/buffer_attribute.mojo`, `core/geometry_store.mojo` and `geometries/`. A `BufferGeometry` holds named vertex attributes and an optional index. It can compute its own normals and bounds. Builders make boxes, spheres, planes, circles, rings, cylinders, cones, tori, torus knots, the four regular polyhedra, capsules, lathes and tubes. Two more fill a drawn [shape](Curves) in, and give it thickness.
+`core/buffer_geometry.mojo`, `core/buffer_attribute.mojo`, `core/geometry_store.mojo` and `geometries/`. A `BufferGeometry` holds named vertex attributes and an optional index. It can compute its own normals and bounds. Builders make boxes, spheres, planes, circles, rings, cylinders, cones, tori, torus knots, the four regular polyhedra, capsules, lathes and tubes. Two more fill a drawn [shape](Curves) in, and give it thickness. Two more read a surface back as the lines of its edges.
 
 ![A torus knot turns under a lamp](out/geometry.png)
 
@@ -246,6 +246,8 @@ A bevel rounds the two edges off. It adds `bevel_segments` layers at each end. T
 
 three.js measures a bevel *out* from the shape drawn, and so does this. The two end faces are the outline itself, and the body between them stands proud of it all the way round. `bevel_offset` moves every layer out before the bevel is measured, the end faces included, which makes a lip rather than rounding an edge.
 
+A corner sharper than a right angle is not drawn out to a spike. three.js's `getBevelVec` keeps the exact miter while it is no longer than the square root of two bevel widths. It shrinks a longer one to that length, and so does this. A corner whose edges fold straight back moves along its incoming edge by the same length.
+
 A corner moves along its miter, the line that keeps both of its edges parallel to where they were.
 
 ### The faces are flat
@@ -255,6 +257,41 @@ An extrusion has no index buffer, and its normals come from its triangles, so ev
 A wall is measured along x or along y, whichever it runs further in, and up the negative of z. That is three.js's own generator.
 
 three.js can also sweep a shape along a path, its `extrudePath`. That is not ported.
+
+## Edges and wireframes
+
+`geometries/edges.mojo` reads a surface of triangles and gives back a geometry of points, two per segment. Draw it with a [`Line`](Lines) in `SEGMENTS` mode.
+
+```mojo
+from geometries.edges import edges_geometry, wireframe_geometry
+from objects.line import Line, SEGMENTS
+
+var outline = assets.geometries.add(edges_geometry(cube(Length(1, METER))))
+scene.add_line(Line(outline, ink, node, mode=SEGMENTS))
+```
+
+| Builder | What it keeps |
+|---|---|
+| `wireframe_geometry(geometry)` | Every edge, once each. |
+| `edges_geometry(geometry, threshold)` | The edges that show the shape. |
+| `triangle_edges(geometry)` | Each edge once, paired by vertex index. |
+| `welded_points(geometry)` | Which welded point each vertex stands on. |
+
+`edges_geometry` keeps an edge when the two faces meeting at it turn by at least `threshold`, and when it has one face and no neighbor. A cube keeps its twelve edges and drops the diagonal across each face. `threshold` is one degree unless said otherwise, as three.js defaults `thresholdAngle`.
+
+`triangle_edges` is what a [wireframe material](Materials#wireframe) draws. It pairs by vertex index rather than by welded position, as three.js pairs the two rules. A wireframe is drawn from the mesh's own vertices, and two indices that stand at one place are still two vertices with their own colors. A cube has thirty edges by index and eighteen by position.
+
+`edges_geometry` finds creases and boundaries, not silhouettes. It is given no camera, and its answer does not move when one does. What it keeps of a sphere depends on how finely the sphere is divided. Twenty-four segments turn fifteen degrees a facet, so the default threshold keeps most of those edges rather than none.
+
+The comparison is inclusive. An edge turning exactly as far as the threshold is kept. `ANGLE_SLACK` is what makes that true in practice. An `Angle` holds radians as a `Float32`, so an authored 90 degrees has a cosine of −4.37e−8 rather than zero. Two perpendicular faces give a dot product of exactly zero. Without the slack a cube asked for its right angles lost all twelve.
+
+### Welding first
+
+Both weld by position before they pair. Two triangles that meet along an edge often hold two copies of each of its ends. A corner carries a normal and a texture coordinate as well as a position, and the two faces disagree about those. Pairing by vertex index would then find no shared edge anywhere.
+
+`WELD` is the tolerance: a tenth of a millimeter, in meters. It is a distance and not a fraction, which is the bargain three.js makes with its four-decimal position hash. A geometry built at a scale far from one meter has to be welded at its own scale, and neither library does that for you.
+
+A welded cube has eighteen unique edges, not thirty-six: twelve around the shape and one diagonal in each face.
 
 ## Morph targets
 
@@ -296,11 +333,15 @@ Every target is measured from the *unmorphed* vertex, so wearing two of them at 
 
 Either every target carries normals or none does. A geometry whose targets carry none keeps the base normal however far the positions move, which is what three.js's shader does when `morphAttributes.normal` is absent.
 
+### What is drawn is what is picked
+
+`core/deform.mojo` answers where a vertex is once its targets are worn, and both the renderer and the [raycaster](Raycasting) ask it. They did not always. Rendering wore the targets and picking did not, so a morphed mesh was drawn in one place and clicked in another.
+
 ### A worn mesh is not culled
 
 A mesh wearing a target is not where its geometry's bounding sphere says it is, so the renderer does not measure it against the frustum. three.js culls it anyway, and clips morphed meshes at the edge of the view for exactly this reason.
 
-Eight targets is the ceiling, which is three.js's `MAX_MORPH_TARGETS`.
+Eight targets is this port's ceiling, not three.js's. Older three.js had the same number, from how many attribute slots a WebGL program has. Current three.js passes its targets in a texture and is bounded by memory. Eight is here because a mesh holds its weights in a fixed row rather than a list, which is what keeps a `Mesh` copyable.
 
 ## Errors
 

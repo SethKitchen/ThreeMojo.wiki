@@ -29,11 +29,14 @@ mkdir -p out
 | `instances.mojo` | `instances.png` | [Meshes and assets](Meshes-and-assets) |
 | `raycast.mojo` | `raycast.png` | [Raycasting](Raycasting) |
 | `curves.mojo` | `curves.png` | [Curves and paths](Curves) |
+| `lines.mojo` | `lines.png` | [Lines](Lines) |
+| `outlines.mojo` | `helpers.png` | [Helpers](Helpers) |
 | `keyframes.mojo` | `keyframes.png` | [Animation](Animation) |
 | `skinning.mojo` | `skinning.png` | [Skinning](Skinning) |
 | `phong.mojo` | `phong.png` | [Materials](Materials) |
 | `fog.mojo` | `fog.png` | [Fog](Fog) |
 | `culling.mojo` | `culling.png` | [Renderer](Renderer) |
+| `split.mojo` | `split.png` | [Renderer](Renderer#viewport-and-scissor) |
 | `clipping.mojo` | `clipping.png` | [Rasterization](Rasterization) |
 | `gpu_backend.mojo` | `gpu_backend.png` | [GPU backend](GPU-backend) |
 | `exposure.mojo` | `exposure.png` | [Render target and framebuffer](Render-target-and-framebuffer) |
@@ -56,6 +59,9 @@ Animated outputs are APNG files. A browser or VS Code plays them. A viewer that 
 |---|---|
 | `bench/raster_bench.mojo` | CPU against GPU rasterization across image sizes. |
 | `bench/scene_bench.mojo` | Each stage of the CPU renderer, one worker and every core. |
+| `tools/bench_examples.py` | Every example against three.js, and the Mojo 1.0 probe. |
+
+The recorded tables live on [Benchmarks](Benchmarks). The refresh command is in [How to measure examples](How-to-measure-examples).
 
 ## Tools
 

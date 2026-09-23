@@ -1,10 +1,10 @@
 # Lights
 
-`lights/light.mojo` and `lights/lighting.mojo`. A scene holds ambient, directional, point, hemisphere and spot lights. The renderer resolves them once per frame and evaluates them at every fragment.
+`lights/light.mojo` and `lights/lighting.mojo`. A scene holds ambient, directional, point, hemisphere, spot, rect area and light probe lights. The renderer resolves them once per frame and evaluates them at every fragment.
 
 ![Three colored lamps and a warm bulb light one white sphere](out/lamps.png)
 
-three.js: `AmbientLight`, `DirectionalLight`, `PointLight`, `HemisphereLight`, `SpotLight`.
+three.js: `AmbientLight`, `DirectionalLight`, `PointLight`, `HemisphereLight`, `SpotLight`, `RectAreaLight`, `LightProbe`.
 
 ## Add a light
 
@@ -23,6 +23,7 @@ scene.add_light(spot_light(Color(255, 220, 180), beam_node, 6.28, angle=Angle(30
 | `point_light(color, node, intensity=1.0, decay=2.0, distance=0.0)` | A bulb at the node's world position. |
 | `hemisphere_light(sky, ground, node, intensity=1.0)` | A sky color from the node's direction and a ground color from the other side. |
 | `spot_light(color, node, intensity=1.0, distance=0.0, angle=60°, penumbra=0.0, decay=2.0, target=NO_PARENT)` | A bulb at the node's world position that shines in a cone toward its target. |
+| `light_probe(sh, intensity=1.0)` | The light around a point, as nine spherical harmonic colors. See [Light probes](#light-probes). |
 
 Intensity multiplies the color. Values above one are allowed. A negative intensity, decay or distance raises.
 
@@ -105,6 +106,50 @@ The form factor already integrates the cosine over the rectangle. It is added af
 
 The rectangles ride in the light buffer after the spot lights, twelve floats each. Their count is in the buffer's header. When there is at least one, the two tables follow the last rectangle and the shadow maps follow the tables. Nothing is added to the kernel's arguments. See [GPU backend](GPU-backend).
 
+## Light probes
+
+`lights/light_probe.mojo` and `math/spherical_harmonics3.mojo`. A light probe is the light of an environment, reduced to nine colors. It lights every surface like the ambient term, but with a direction in it. A surface that faces a bright sky catches more than one that faces the ground.
+
+three.js: `LightProbe`, `SphericalHarmonics3`, `LightProbeGenerator.fromCubeTexture`.
+
+```mojo
+var sky = cube_texture_from(images, SEEN_FROM_OUTSIDE)
+scene.add_light(light_probe_from_cube(sky, 1.0))
+```
+
+| Builder | Meaning |
+|---|---|
+| `light_probe(sh, intensity=1.0)` | A probe that holds the coefficients `sh`. |
+| `light_probe_from_cube(cube, intensity=1.0)` | A probe of a cube texture's light. three.js's `LightProbeGenerator.fromCubeTexture`. |
+| `sh_from_cube(cube)` | The nine coefficients alone. |
+
+### What the nine colors are
+
+`SphericalHarmonics3` holds bands zero to two of the real spherical harmonics. Band zero is the average light. Band one says how the light leans along each axis. Band two says how it bunches up. Nine terms hold the blur a matte surface sees to within a few percent.
+
+`get_irradiance_at(normal)` is three.js's `getIrradianceAt`: the light a surface facing `normal` catches. `get_at(normal)` is the radiance from that direction. `add`, `add_scaled`, `scale`, `lerp`, `to_array` and `sh_from_array` are three.js's methods of the same names.
+
+### How it lights a surface
+
+`Lighting` adds every probe's coefficients, times its intensity, into `probe`. Its color is not read, as in three.js. `Lighting.ambient_at(normal)` is the ambient term plus the probes' irradiance. Every lit kind starts its sum there, and the sum is divided by pi, as three.js's `BRDF_Lambert` divides it.
+
+A probe of a uniform sky of radiance one gives an irradiance of pi. A white matte surface under it reflects one.
+
+### How a probe is measured
+
+`sh_from_cube` reads every texel of the six faces in linear light. It weights each texel by the solid angle it covers and projects it onto the nine terms. This is three.js's arithmetic. The direction of a texel is `face_direction`, this project's one cube convention. three.js walks the faces in the mirrored OpenGL layout instead.
+
+### The GPU
+
+The probes' 27 numbers ride in the light buffer's header, after the rect area count. `sh_irradiance_weight` gives each term's weight on both backends, and both sum the terms in one order. See [GPU backend](GPU-backend).
+
+### Errors
+
+- `light_probe` refuses a negative or non-finite intensity, and a coefficient that is not finite.
+- A light probe cannot cast a shadow.
+- `sh_from_cube` refuses a cube that `CubeTexture.validate` refuses.
+- `sh_from_array` refuses fewer than 27 numbers.
+
 ## Lighting
 
 `Lighting(scene)` resolves every light against the scene's world matrices. Build it after `scene.update()`. `Lighting(scene, visible=camera.visible_layers())` resolves only the lights on the camera's layers. Pass the camera's world position as `eye` as well, which a `PHONG` material measures its highlight from.
@@ -114,6 +159,8 @@ Pass `toward_eye` with it, the one direction toward a camera whose rays run para
 | Member | Meaning |
 |---|---|
 | `ambient: FloatColor` | The sum of the ambient lights, linear. |
+| `probe: SphericalHarmonics3` | The sum of the light probes, each times its intensity. |
+| `ambient_at(normal) -> FloatColor` | `ambient` plus the probes' irradiance at `normal`, before the division by pi. |
 | `count()` | The number of directional lights. |
 | `point_count()` | The number of point lights. |
 | `hemisphere_count()` | The number of hemisphere lights. |
@@ -132,19 +179,21 @@ Pass `toward_eye` with it, the one direction toward a camera whose rays run para
 - A light's numbers are refused by `validate`, on the camera's layers or not.
 - A light names a node or a target the scene does not have.
 - A directional, hemisphere or spot light has no direction. Its node sits at the origin, or on its target.
-- A light's kind is none of the five.
+- A light's kind is none of the seven.
 
-The kinds are summed in one fixed order: ambient, directional, point, hemisphere, spot. Both rasterizers use that order, so their sums round alike.
+The kinds are summed in one fixed order: ambient and light probes, directional, point, hemisphere, spot. Both rasterizers use that order, so their sums round alike.
 
 ## Validation
 
 `Light.validate()` refuses the numbers a kind cannot use. An intensity, decay or distance that is negative or not finite raises. A spot angle that is not finite, not above zero, past ninety degrees, or too narrow to resolve raises. A penumbra outside zero to one raises. A number the kind never reads is not checked.
 
+A shadow on an ambient, hemisphere or rect area light raises. A map on a light that is not a spot light raises.
+
 Every builder calls `validate`. `Lighting(scene)` calls it again on every light, because the fields are open and a light in a persistent scene is there to be edited.
 
 ## Shadows
 
-`lights/shadow.mojo`. A directional or a spot light can cast shadows: three.js's `castShadow` and `LightShadow`, with `DirectionalLightShadow` and `SpotLightShadow`. A point light's six-faced shadow is not ported.
+`lights/shadow.mojo`. A directional, a point or a spot light can cast shadows: three.js's `castShadow` and `LightShadow`, with `DirectionalLightShadow`, `PointLightShadow` and `SpotLightShadow`. A spot light can also project a picture. See [Soft shadows](#soft-shadows), [Point light shadows](#point-light-shadows) and [Spot light maps](#spot-light-maps).
 
 ```mojo
 var sun = directional_light(Color(255, 255, 255), lamp_node, 3.0)
@@ -164,15 +213,16 @@ A shadow needs three things to be said, as in three.js. The light must cast. The
 | `shadow.map_size` | `shadow.mapSize` | `512` | How many texels a side the map is. |
 | `shadow.bias` | `shadow.bias` | `0.0` | Added to a fragment's depth, from zero to one across the planes, before it is compared. Negative moves it toward the light. |
 | `shadow.normal_bias` | `shadow.normalBias` | `0.0` | How far a fragment is moved along its normal before it is projected, in meters. |
-| `shadow.radius` | `shadow.radius` | `1.0` | How many texels the nine taps spread over. |
-| `shadow.near`, `shadow.far` | `shadow.camera.near`, `far` | `0.5 m`, `500 m` | The shadow camera's planes. |
+| `shadow.radius` | `shadow.radius` | `1.0` | How many texels the nine taps spread over. Under `VSM_SHADOW_MAP`, how many texels the blur spreads over. |
+| `shadow.blur_samples` | `shadow.blurSamples` | `8` | How many samples each pass of a variance map's blur takes, one to 256. |
+| `shadow.near`, `shadow.far` | `shadow.camera.near`, `far` | `0.5 m`, `500 m` | The shadow camera's planes. A point or spot light with a `distance` puts the far plane at that distance, as three.js does. |
 | `shadow.extent` | `shadow.camera.left` through `top` | `5 m` | How far to each side a directional light's camera sees. A spot light's camera is as wide as its cone. |
 
 ### How a shadow is drawn
 
 The renderer draws the scene once per casting light, from the light, keeping only the depth: `Renderer.shadow_maps`. A directional light draws through an orthographic camera at its node looking at its target, `extent` meters to each side. A spot light draws through a perspective camera twice its angle wide. Only the meshes that cast are drawn, under lit shading with no lights. A skinned, instanced or batched mesh, an LOD and a sprite cast nothing yet. A cut-out map cuts nothing out of a shadow, and a translucent surface, which claims no depth, casts none.
 
-Each fragment the camera then shades is projected into each map, `shadow_coordinate`, and compared against the depth stored there. Nine taps in a three-by-three square of `radius` texels are compared on their own and averaged: three.js's `PCFShadowMap`, its default. A fragment off the map or past the far plane is lit. `ShadowMap.lit` is the arithmetic, from five functions the GPU kernel calls too.
+Each fragment the camera then shades is projected into each map, `shadow_coordinate`, and compared against the depth stored there. Nine taps in a three-by-three square of `radius` texels are compared on their own and averaged: three.js's `PCFShadowMap`, its default. The other filters are in [Soft shadows](#soft-shadows). A fragment off the map or past the far plane is lit. `ShadowMap.lit` is the arithmetic, from functions the GPU kernel calls too.
 
 Every lit sum reads the map: the diffuse term, the toon ramp, the highlight and the physical lobe. Each is scaled by what the light's map lets through, as three.js scales `directLight.color`. A surface that does not receive skips every map.
 
@@ -180,9 +230,89 @@ Every lit sum reads the map: the diffuse term, the toon ramp, the highlight and 
 
 A surface compared against its own depth is half in shadow, because the map's depth is quantized: the stripes called shadow acne. `bias` moves the fragment toward the light in the map's depth. `normal_bias` moves it along its normal before it is projected. Both are zero by default, as three.js's are. A scene that shows stripes is the scene to raise them in, by a few thousandths and a few centimeters.
 
+### Soft shadows
+
+The renderer's `shadow_map_type` selects how every map is read. It is three.js's `renderer.shadowMap.type`, and the default is `PCF_SHADOW_MAP`, as in three.js.
+
+```mojo
+var renderer = Renderer(640, 480)
+renderer.shadow_map_type = VSM_SHADOW_MAP
+sun.shadow.radius = 4.0
+sun.shadow.blur_samples = 8
+```
+
+| Type | three.js | What a fragment reads |
+|---|---|---|
+| `BASIC_SHADOW_MAP` | `BasicShadowMap` | One texel. The edge is as hard as the texels. |
+| `PCF_SHADOW_MAP` | `PCFShadowMap` | Nine taps `radius` texels apart, averaged. |
+| `PCF_SOFT_SHADOW_MAP` | `PCFSoftShadowMap` | Sixteen taps, weighed into a box three texels wide. The radius has no effect. |
+| `VSM_SHADOW_MAP` | `VSMShadowMap` | The blurred mean and spread of the depth, through Chebyshev's bound. |
+
+`ShadowMapType` is a type, so a bare integer does not compile. `Renderer.shadow_maps`, `ShadowMap` and `Lighting` refuse a value that is none of the four. `LightShadow.validate` refuses `blur_samples` below one or above 256.
+
+**PCF soft.** `soft_texel` finds the texel corner nearest to the fragment and reads a four-by-four block around it. `soft_shadow` adds the four middle taps whole. It mixes the outer taps by `soft_fraction`, the distance of the fragment past that corner. The sum divided by nine is the lit fraction of a box three texels wide. This is three.js's `getShadow` under `SHADOWMAP_TYPE_PCF_SOFT`, tap for tap.
+
+**Variance shadow maps.** A variance map keeps two numbers for each texel: the mean of the depth and its standard deviation. `vsm_moments` makes them from the drawn depths with three.js's two `VSMPass` passes. The first pass reads `blur_samples` depths down each column, from `radius` texels before to `radius` texels after. The second pass reads the result across each row. Each read is linear between the four nearest texel centers: `bilinear_texel` and `bilinear`.
+
+`vsm_shadow` reads the map at the fragment, linearly. A fragment no deeper than the mean is lit. Beyond the mean, Chebyshev's inequality bounds the lit fraction by the variance over the variance plus the squared distance. three.js maps that bound from 0.3 to 0.95 onto zero to one, to cut the light that leaks between casters. This port does the same.
+
+Under `VSM_SHADOW_MAP`, every mesh that receives a shadow is also drawn into the maps, as three.js does. A texel where nothing was drawn holds a depth of one, as three.js clears its map to white.
+
+**Point lights.** A point light's cube keeps its nine taps under `PCF_SOFT_SHADOW_MAP` and `VSM_SHADOW_MAP`, and reads one tap under `BASIC_SHADOW_MAP`. This is three.js's `getPointShadow`, which has no soft or variance filter. three.js also blurs no cube.
+
+This port differs from three.js in these places:
+
+- three.js packs each depth into eight-bit channels. This port keeps each number as a 32-bit float, so a variance map loses no precision.
+- three.js reads a variance cube with a linear filter across its atlas. This port reads the nearest texel of each face, as for the other types.
+- The blur holds the variance at zero or above before it takes the root. GLSL leaves the root of a negative number undefined.
+- `PCF_SHADOW_MAP` takes nine taps here. three.js r180 takes seventeen taps at two spreads.
+
+### Point light shadows
+
+A point light draws six shadow maps, one for each face of a cube around the bulb. This is three.js's `PointLightShadow`.
+
+```mojo
+var bulb = point_light(Color(255, 240, 220), bulb_node, 40.0)
+bulb.cast_shadow = True
+bulb.shadow.map_size = 256
+bulb.shadow.bias = -0.005
+scene.add_light(bulb)
+```
+
+`Renderer.shadow_maps` draws six square views of ninety degrees from the bulb. The views look along +x, -x, +z, -z, +y and -y, with three.js's `_cubeDirections` and `_cubeUps`. Each texel keeps the distance from the bulb, from zero at the near plane to one at the far plane. A texel where nothing was drawn keeps one. `ShadowMap.cube` is true for this map.
+
+A fragment is compared along the direction from the bulb to the fragment. `cube_face` finds the face: the largest component wins, and on a tie z wins before x, and x before y. `cube_texel` finds the texel on that face. Nine taps move the direction by `radius` texels of three.js's atlas, in the order of three.js's `getPointShadow`. A fragment nearer than the near plane or farther than the far plane is lit.
+
+`bias` is added to the fragment's distance, in the same zero-to-one measure. `normal_bias` moves the fragment along its normal first, in meters. A light with a `distance` puts the far plane at that distance. That distance must be beyond the near plane.
+
+This port differs from three.js in two places:
+
+- three.js puts the six faces on one texture four faces wide and two faces high, and `cubeToUV` keeps a small border from each seam. This port keeps six separate squares, so a tap near a seam reads the next face directly.
+- three.js writes the distance of each fragment with `MeshDistanceMaterial`. The rasterizer here keeps depth, so `cube_stored` calculates the distance from the depth at each texel's center.
+
+### Spot light maps
+
+A spot light can project a picture, as a slide projector does. This is three.js's `SpotLight.map`.
+
+```mojo
+var beam = spot_light(Color(255, 255, 255), beam_node, 40.0, angle=Angle(30.0, DEGREE))
+beam.map = assets.textures.add(slide)
+scene.add_light(beam)
+```
+
+The picture is seen through the spot light's shadow camera: twice the cone's angle wide, from the shadow's near plane to its far plane. The light's color is multiplied by the picture's color where a fragment lands on it. Outside the picture, the light keeps its color. The light does not need to cast a shadow. When it casts, `normal_bias` moves the fragment before it is projected, as three.js does.
+
+`Renderer.spot_light_maps` builds the maps, one `SpotLightMap` for each spot light that names a texture. `Lighting` takes them in its `spot_maps` argument. Only `SHADE_TEXTURE` projects a map, because the other shading modes ignore every texture. A map is not a shadow: a `SHADOW` material does not show it.
+
+Only a spot light can carry a map. `Light.validate` refuses a map on any other kind. The renderer refuses a map that is not in the texture store or is blank.
+
+This port reads the picture at its full size, with its filter and its wrap mode. three.js can choose a smaller mip level of the picture. This port does not, because a light has no footprint to measure.
+
 ### The GPU
 
-The maps ride in the light buffer after the lights, each its header and its depths. Each directional and spot light carries where its map begins. Nothing is added to the kernel's arguments. See [GPU backend](GPU-backend).
+The maps ride in the light buffer after the lights, each its header and its depths. The last float of the header is the map's `ShadowMapType`. A variance map holds its means and then its standard deviations. Each directional, point and spot light carries where its map begins. A point light's cube holds the bulb's position and its two planes where a frame would be, then six faces. The spot light maps follow the shadow maps: the texture's slot, the normal bias and the frame.
+
+The kernel reads the picture from the texture buffer it already has. Nothing is added to the kernel's arguments. See [GPU backend](GPU-backend).
 
 ## Highlights
 

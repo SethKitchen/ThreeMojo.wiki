@@ -1,8 +1,20 @@
 # Windowing and controls
 
-`window/terminal.mojo` and `controls/`. A `TerminalWindow` shows frames in the terminal and reads the keys and the mouse. `OrbitControls` turns that input into a camera that orbits a target. Both use the standard library only.
+`window/terminal.mojo` and `controls/`. A `TerminalWindow` shows frames in the terminal and reads the keys and the mouse. The controls turn that input into a camera that moves. All of them use the standard library only.
 
-three.js: a `WebGLRenderer` canvas, and `OrbitControls` from `examples/jsm/controls/`.
+| Controls | Module | The camera |
+|---|---|---|
+| `OrbitControls` | `controls/orbit_controls.mojo` | Orbits a target, with poles. |
+| `MapControls` | `controls/map_controls.mojo` | Pans over the ground, and orbits. |
+| `TrackballControls` | `controls/trackball_controls.mojo` | Turns about a target with no poles, and can roll over the top. |
+| `ArcballControls` | `controls/arcball_controls.mojo` | Turns on a virtual trackball, pans, zooms, and moves to a double click. |
+| `FlyControls` | `controls/fly_controls.mojo` | Flies and rolls on its own axes. |
+| `FirstPersonControls` | `controls/first_person_controls.mojo` | Walks, and turns toward the pointer. |
+| `PointerLockControls` | `controls/pointer_lock_controls.mojo` | Turns by the pointer's movement, and walks. |
+
+Two more controls move objects, not the camera. [DragControls](#dragcontrols) drags an object across the view. [TransformControls](#transformcontrols) moves, turns and scales one object with a gizmo.
+
+three.js: a `WebGLRenderer` canvas, and the controls of the same names in `examples/jsm/controls/`.
 
 Run the example in a terminal:
 
@@ -41,6 +53,8 @@ The window is the terminal the program runs in. Mojo's standard library has no w
 | `TerminalWindow(width, height, input_fd=0, output_fd=1)` | Open the window. The size is the frame's, in pixels. |
 | `present(frame)` | Draw a `Framebuffer` of the window's size. |
 | `poll(timeout) -> List[InputEvent]` | Wait up to a `Duration` for input, and return the events. |
+| `request_size()` | Ask the terminal its size. The answer is a `RESIZE` event from a later `poll`. |
+| `resize(width, height)` | Take frames of a new size, and clear the screen. three.js: `setSize`. |
 | `close()` | Put the terminal back as it was. A second call does nothing. |
 | `encode_frame(frame) -> String` | The bytes `present` writes. |
 
@@ -69,17 +83,48 @@ The window never reads `struct termios`, whose layout differs by platform. It as
 
 The terminal is put back before a failure is raised.
 
+## X11Window
+
+`window/x11.mojo` opens a native window on an X server. It loads `libX11.so.6` when the window opens. Nothing else in the project needs the library.
+
+| Member | Meaning |
+|---|---|
+| `X11Window(width, height, title="ThreeMojo", display="")` | Open the window. An empty `display` uses the `DISPLAY` variable. |
+| `present(frame)` | Draw a `Framebuffer` of the window's size. |
+| `poll(timeout) -> List[InputEvent]` | Wait up to a `Duration` for input, and return the events. |
+| `resize(width, height)` | Take frames of a new size. |
+| `close()` | Close the window. A second call does nothing. |
+| `close_requested` | True after the window manager asks the window to close. |
+
+The window gives the same `InputEvent` values as `TerminalWindow`. The same loop drives both. A key press is `KEY_DOWN`, and a key release is `KEY_UP`. Ctrl with a letter is its control code, as a terminal sends it. A change of size is a `RESIZE` event. The program must call `resize` to follow it.
+
+The window manager's close button does not close the window. It sets `close_requested`, and the program must end its loop on it.
+
+### What is refused
+
+- A size that is not positive.
+- A display that cannot be opened.
+- A display whose visual is not 24-bit TrueColor with red in the high byte.
+- A frame of another size.
+- A `present`, a `poll` or a `resize` after `close`.
+
+### Tests
+
+`tests/test_x11.mojo` starts an `Xvfb` server for each test. You must install it first, for example with `apt-get install xvfb`.
+
 ## Input events
 
-`controls/input.mojo`. An `InputEvent` is one of five kinds, as the browser has them.
+`controls/input.mojo`. An `InputEvent` is one of the six kinds the browser has, or a resize.
 
 | Kind | three.js event | Fields it sets |
 |---|---|---|
 | `KEY_DOWN` | `keydown` | `key` |
+| `KEY_UP` | `keyup` | `key`. A terminal never sends it. |
 | `POINTER_DOWN` | `pointerdown` | `button`, `x`, `y` |
 | `POINTER_MOVE` | `pointermove` | `button` held or `NO_BUTTON`, `x`, `y` |
 | `POINTER_UP` | `pointerup` | `button`, `x`, `y` |
 | `WHEEL` | `wheel` | `wheel`: 1 a notch toward the user, -1 away |
+| `RESIZE` | the window's `resize` | `x` and `y`: the size of the largest frame that fits |
 
 Every event also carries `shift`, `alt` and `ctrl`. The window gives `x` and `y` in the frame's pixels. The decoder gives a cell's column and row, from zero.
 
@@ -94,6 +139,7 @@ Every event also carries `shift`, `alt` and `ctrl`. The window gives `x` and `y`
 - `ESC [ A` to `ESC [ D` are the arrows. `ESC [ 1 ; m A` carries modifiers.
 - `ESC [ < b ; x ; y M` is a press, a drag or a wheel notch. The same with `m` is a release.
 - A sequence cut off before its end is kept for the next call.
+- `ESC [ 8 ; rows ; columns t` is the terminal's size, a `RESIZE` in columns and rows.
 - A sequence the decoder does not know is dropped.
 
 ## OrbitControls
@@ -124,6 +170,8 @@ Every event also carries `shift`, `alt` and `ctrl`. The window gives `x` and `y`
 | `key_pan_speed` | 7 | Pixels an arrow pans by. |
 | `auto_rotate`, `auto_rotate_speed` | `False`, 2 | Turns a minute while no button is held. |
 | `primary_action`, `middle_action`, `secondary_action` | `ROTATE`, `DOLLY`, `PAN` | What each button does. three.js: `mouseButtons`. |
+| `min_zoom`, `max_zoom` | 0, infinity | How far an orthographic camera can zoom. |
+| `zoom_to_cursor` | `False` | Dolly or zoom toward the point under the pointer. |
 
 `rotate_left`, `rotate_up`, `dolly_in`, `dolly_out` and `pan` make the same changes from code. `update(camera, delta)` returns True when the camera moved. The `delta` is a `Duration`, for the automatic rotation.
 
@@ -135,16 +183,336 @@ The polar angle stays a millionth of a radian away from each pole. At a pole, th
 
 With damping, `damping_factor` of each pending rotation and pan applies each frame. The rest waits. A dolly is not damped, as in three.js.
 
+### Orthographic cameras
+
+`handle(event, camera, width, height)`, `update(camera, delta)` and `pan(dx, dy, camera, width, height)` take an `OrthographicCamera` too. A dolly changes the camera's `zoom` rather than its distance, kept between `min_zoom` and `max_zoom`. A pan moves by the extent the volume covers at that zoom, over the view's size, as three.js's `pan` measures it.
+
+### Zoom to the cursor
+
+With `zoom_to_cursor` set, a wheel notch or a dolly drag goes toward the point under the pointer. A perspective camera moves down the ray through the pointer by what the dolly takes off the distance. An orthographic camera moves so that the point under the pointer stays under it as the zoom changes. The target then sits straight ahead of the camera at the new distance, as in three.js.
+
+### The camera's up
+
+The offset is turned into a frame whose y is the camera's `up` before it is read as angles, as three.js turns it. So the polar angle is measured from the camera's up, and a camera with +z up orbits about z.
+
+### Panning over the ground
+
+`screen_space_panning` is `True` by default, as in three.js. A pan up the view then moves the target up the view. Set it to `False` to move the target forward instead, in the plane at right angles to the camera's `up`. A zoom to the cursor then keeps the target on that plane. A camera within 20 degrees of level keeps its target, as in three.js.
+
 ### Differences from three.js
 
-- The camera's up must be +y, its default.
-- Only a `PerspectiveCamera` is driven. An orthographic camera zooms rather than dollies, and that is not ported.
-- Touch input, zoom to the cursor and a limit on the target's radius are not ported.
-- Panning is always in screen space, three.js's default.
+- Touch input and a limit on the target's radius are not ported.
+
+## MapControls
+
+`controls/map_controls.mojo`. `MapControls(target)` returns an `OrbitControls` with three.js's map settings. Every member and method is `OrbitControls`'s.
+
+| Setting | Value |
+|---|---|
+| `primary_action` | `PAN` |
+| `middle_action` | `DOLLY` |
+| `secondary_action` | `ROTATE` |
+| `screen_space_panning` | `False` |
+
+A drag with the left button moves over the ground. A drag with the right button orbits.
+
+## Held keys
+
+A terminal sends no key-up event. The controls that move while a key is held count the key as held until `key_timeout` goes by with no repeat. `controls/held_keys.mojo` keeps this record.
+
+- A `KEY_DOWN` holds the key, or starts its time again.
+- A `KEY_UP` lets the key go at once. A source that knows when a key goes up can send it.
+- `update` lets go of each key that did not repeat within `key_timeout`.
+- A capital letter is its small letter. `W` with Shift is `w`, as three.js's `event.code` names the key.
+
+The default `key_timeout` is 0.3 seconds, a `Duration`. A keyboard repeats a held key about 30 times a second, so a held key stays held. Most keyboards wait about half a second before the first repeat. A held key therefore moves, stops for a moment, then moves steadily. Set `key_timeout` to 0.6 seconds to remove the stop. A longer timeout makes the camera coast after the key goes up.
+
+## FlyControls
+
+`controls/fly_controls.mojo`. The camera moves along its own axes and turns about them. `handle(event, width, height)` changes what is held. `update(camera, delta)` moves and turns the camera for the time `delta`.
+
+| Input | Change |
+|---|---|
+| `W`, `S` | Forward, back. |
+| `A`, `D` | Left, right. |
+| `R`, `F` | Up, down. |
+| Up and down arrows | Pitch up, pitch down. |
+| Left and right arrows | Yaw left, yaw right. |
+| `Q`, `E` | Roll left, roll right. |
+| Left button, right button | Forward, back. |
+| Pointer | Yaw and pitch by its distance from the middle of the view. |
+
+| Member | Default | Meaning |
+|---|---|---|
+| `movement_speed` | 1 m/s | A `Velocity`. |
+| `roll_speed` | 0.01 rad/s | An `AngularVelocity`. |
+| `drag_to_look` | `False` | Turn only while a button is held. The buttons then do not move. |
+| `auto_forward` | `False` | Move forward with nothing held. |
+| `key_timeout` | 0.3 s | See [Held keys](#held-keys). |
+
+A turn is three.js's quaternion `(x, y, z, 1)`, normalized. Here `x`, `y` and `z` are the pitch, yaw and roll held, times half of `roll_speed` and the time. three.js's `rollSpeed` is that half. Its default of 0.005 is 0.01 radians a second here, the same turn.
+
+A roll changes the camera's `up`. The target stays ahead of the camera at the same distance. `update` returns `True` when the camera moved or turned past three.js's threshold.
+
+three.js sets a speed multiplier on Shift and never reads it. The port leaves it out.
+
+## FirstPersonControls
+
+`controls/first_person_controls.mojo`. The camera walks, and turns toward the pointer. `FirstPersonControls(camera)` reads where the camera looks. `handle(event, width, height)` changes what is held and where the pointer is. `update(camera, delta)` moves and turns the camera.
+
+| Input | Change |
+|---|---|
+| `W` or the up arrow | Forward. |
+| `S` or the down arrow | Back. |
+| `A` or the left arrow | Left. |
+| `D` or the right arrow | Right. |
+| `R`, `F` | Up, down. |
+| Left button, right button | Forward, back, while `active_look` is on. |
+| Pointer | Turn toward it, faster the farther it is from the middle. |
+
+| Member | Default | Meaning |
+|---|---|---|
+| `movement_speed` | 1 m/s | A `Velocity`. |
+| `look_speed` | 0.005 deg/s | An `AngularVelocity` for each pixel the pointer is from the middle. |
+| `look_vertical` | `True` | False turns only left and right. |
+| `auto_forward` | `False` | Move forward with nothing held. |
+| `active_look` | `True` | False turns not at all, and the buttons do not move. |
+| `height_speed`, `height_coef` | `False`, 1 per second | Move forward faster the higher the camera is. |
+| `height_min`, `height_max` | 0 m, 1 m | The heights `height_speed` reads between. |
+| `constrain_vertical` | `False` | Keep the angle from straight up in a range. |
+| `vertical_min`, `vertical_max` | 0, a half turn | That range, as an `Angle`. |
+| `key_timeout` | 0.3 s | See [Held keys](#held-keys). |
+
+The direction is a latitude and a longitude, as in three.js. The latitude stays within 85 degrees of level. `look_at(camera, point)` turns the camera and reads the new direction. The camera keeps its `up`.
+
+A terminal reports the pointer only while a button is held. The camera keeps turning toward where the pointer last was. A browser's camera does the same while the pointer rests.
+
+## PointerLockControls
+
+`controls/pointer_lock_controls.mojo`. While the controls are locked, a pointer move turns the camera at once. `lock()` and `unlock()` set `is_locked`. No browser asks for permission, so both always succeed.
+
+A turn is 0.002 radians a pixel, times `pointer_speed`, as in three.js. Right and left turn about the world's y. Up and down turn about the camera's right. The angle from straight up stays between `min_polar_angle` and `max_polar_angle`.
+
+A browser reports how far a locked pointer moved. A terminal reports where the pointer is, and only while a button is held. So a turn is the difference between two positions. The first position after a press or after `lock` only records where the pointer is.
+
+| Member | Default | Meaning |
+|---|---|---|
+| `is_locked` | `False` | Only a locked pointer turns the camera. |
+| `min_polar_angle`, `max_polar_angle` | 0, a half turn | As an `Angle`. |
+| `pointer_speed` | 1 | A factor on the turn. |
+| `movement_speed` | 1 m/s | How fast a held key walks. |
+| `key_timeout` | 0.3 s | See [Held keys](#held-keys). |
+
+`move_forward(camera, distance)` moves along the level ground. `move_right(camera, distance)` moves along the camera's right. The distance is a `Length`. `get_direction(camera)` returns where the camera looks.
+
+three.js leaves the keys to its example. Here `update(camera, delta)` walks by the keys held: `W`, `A`, `S`, `D` and the arrows. As in three.js, the camera's `up` must be +y.
+
+## TrackballControls
+
+`controls/trackball_controls.mojo`. The camera turns about `target` like a trackball. It has no poles, and it can roll over the top. `TrackballControls(camera, target)` records the camera for `reset`. `handle(event, width, height)` records where the pointer went. `update(camera)` applies it and places the camera.
+
+| Input | Change |
+|---|---|
+| Left drag | Rotate. The camera's `up` turns too. |
+| Middle drag, or the wheel | Zoom. |
+| Right drag | Pan. |
+| Hold `A`, `S` or `D` | Any button rotates, zooms or pans. |
+
+| Member | Default | Meaning |
+|---|---|---|
+| `target` | the origin | The point the camera turns about. |
+| `rotate_speed`, `zoom_speed`, `pan_speed` | 1, 1.2, 0.3 | |
+| `no_rotate`, `no_zoom`, `no_pan` | `False` | Turn an action off. |
+| `static_moving` | `False` | Stop a change at once. |
+| `dynamic_damping_factor` | 0.2 | How fast a change dies away. |
+| `min_distance`, `max_distance` | 0, infinity | For a perspective camera, as a `Length`. |
+| `min_zoom`, `max_zoom` | 0, infinity | For an orthographic camera. |
+| `rotate_key`, `zoom_key`, `pan_key` | `a`, `s`, `d` | three.js: `keys`. |
+| `primary_action`, `middle_action`, `secondary_action` | `ROTATE`, `DOLLY`, `PAN` | three.js: `mouseButtons`. |
+| `key_timeout` | 0.3 s | See [Held keys](#held-keys). |
+
+The arithmetic is three.js's. A position is read on a circle as wide as the view. A turn is the distance the pointer moved on that circle, times `rotate_speed`. A zoom scales the distance by one plus the part of the view the drag covered, times `zoom_speed`. A wheel notch is 0.025 of the view.
+
+Unless `static_moving` is set, each frame keeps `1 - dynamic_damping_factor` of a pan or a zoom. A turn keeps the square root of it. `reset(camera)` puts the camera and the target back. A turn that is dying away goes on after a reset, as in three.js.
+
+`update` takes no time, as in three.js. It takes an optional `delta` that only ages the held keys, a sixtieth of a second by default. An orthographic camera's pan measures both directions by the view's width, as three.js's does. Touch input is not ported.
+
+## DragControls
+
+`controls/drag_controls.mojo`. A press picks an object with a `Raycaster`, and a drag moves it. The objects are nodes of the scene. `DragControls(objects)` takes the nodes that can be dragged.
+
+`handle(event, camera, scene, assets, width, height)` takes one event and returns a list of `DragEvent` records. Each record has a `kind` and a `node`. The kinds are the events three.js dispatches, in the same order.
+
+| Kind | three.js | When |
+|---|---|---|
+| `HOVER_ON` | `hoveron` | The pointer comes over an object. |
+| `HOVER_OFF` | `hoveroff` | The pointer leaves an object. |
+| `DRAG_START` | `dragstart` | A press picks an object up. |
+| `DRAG_MOVE` | `drag` | A move drags the object. |
+| `DRAG_END` | `dragend` | A release lets the object go. |
+
+| Input | Change |
+|---|---|
+| Left or middle drag | Translate. The point under the pointer stays under it. |
+| Right drag | Rotate about the camera's up and right. |
+
+| Member | Default | Meaning |
+|---|---|---|
+| `objects` | | The nodes that can be dragged. |
+| `enabled` | `True` | False ignores all input. |
+| `recursive` | `True` | A hit on a node below one of `objects` counts too. |
+| `transform_group` | `False` | Drag the outermost of `objects` above the node hit. |
+| `rotate_speed` | 1 | Radians a turn, per unit of pointer movement in normalized device coordinates. |
+| `raycaster` | | Its `layers` select the nodes that can be picked. |
+| `primary_action`, `middle_action`, `secondary_action` | `DRAG_TRANSLATE`, `DRAG_TRANSLATE`, `DRAG_ROTATE` | three.js: `mouseButtons`. `NO_DRAG` picks and moves nothing. |
+
+A translation keeps the object on the plane through its origin that faces the camera. The object's new position is in its parent's frame, as in three.js. A rotation turns the object about the camera's up and right, in the frame of the object's parent.
+
+`handle` updates the scene first, so the next event sees the object where the drag put it. `selected()` and `hovered()` return the node dragged and the node under the pointer.
+
+### Differences from three.js
+
+three.js drags the outermost `Group` when `transformGroup` is set. This port has no `Group`, so it drags the outermost node of `objects` instead. Everything the `Raycaster` tests can be picked, lines, points and sprites included. The raycaster's line and point thresholds apply, as in three.js. See [Raycasting](Raycasting#lines-points-and-sprites). Touch input and the cursor style are not ported.
+
+## TransformControls
+
+`controls/transform_controls.mojo`. A gizmo moves, turns or scales one node. `attach(node)` puts the gizmo on a node, and `detach()` takes it off. `mode` sets what a drag does.
+
+| Mode | Handles |
+|---|---|
+| `TRANSLATE_MODE` | Arrows along x, y and z, squares for the planes `XY`, `YZ` and `XZ`, and a center `XYZ`. |
+| `ROTATE_MODE` | Rings about x, y and z, a ring `E` that faces the eye, and a ball `XYZE`. |
+| `SCALE_MODE` | Axes with boxes at the ends, the three plane squares, and a center box `XYZ`. |
+
+`handle(event, camera, scene, width, height)` takes one event and returns a list of `TransformEvent` records. A move over a handle sets `axis`. A left press on a handle starts a drag. The moves then change the node, and a release ends the drag.
+
+| Kind | three.js | When |
+|---|---|---|
+| `AXIS_CHANGED` | `axis-changed` | The handle under the pointer changes. |
+| `DRAGGING_CHANGED` | `dragging-changed` | A drag starts or ends. |
+| `MOUSE_DOWN` | `mouseDown` | A press on a handle starts a drag. |
+| `OBJECT_CHANGE` | `objectChange` | A move changes the node. |
+| `MOUSE_UP` | `mouseUp` | A release ends a drag. |
+
+Each record also holds the `mode`, the `axis` and `dragging` after the event. Stop an `OrbitControls` while `dragging` is `True`, as the three.js example does.
+
+| Member | Default | Meaning |
+|---|---|---|
+| `mode` | `TRANSLATE_MODE` | What a drag does. |
+| `space` | `WORLD_SPACE` | `LOCAL_SPACE` turns the handles to the node's own axes. |
+| `axis` | `NO_HANDLE` | The handle under the pointer, or dragged. |
+| `translation_snap` | none | A `Length`. A drag moves by whole steps of it. |
+| `rotation_snap` | none | An `Angle`. A drag turns by whole steps of it. |
+| `scale_snap` | none | A drag scales to whole steps of it. |
+| `size` | 1 | A factor on the gizmo's size. |
+| `show_x`, `show_y`, `show_z` | `True` | False hides the handles along that axis. |
+| `enabled` | `True` | False ignores all input. |
+
+`check()` refuses an invalid mode, space or axis, and an axis that the mode has no handle for. It also refuses a size or a snap that is not positive. `handle` and `gizmo` call it first. `reset(scene)` puts the node back where the drag started.
+
+### Picking and dragging
+
+The handles are picked with three.js's invisible picker shapes. These are cones, flat boxes, an octahedron, a box, tori and a sphere. Each handle is at the node's world position and turned to the node's axes in `LOCAL_SPACE`. Its size keeps it the same size on the screen. The picked handle is the one that the ray meets nearest.
+
+A handle that points at the eye is hidden, and so is a plane that the eye sees edge-on. A hidden handle cannot be picked. This follows three.js's thresholds of 0.99 and 0.2.
+
+A drag follows the pointer on a plane through the node. An axis drags on the plane that holds the axis and faces the eye best. A plane handle drags on its own plane. `XYZ`, `E`, `XYZE` and every ring drag on the plane that faces the camera.
+
+The arithmetic of each mode, snapping included, is three.js's. `SCALE_MODE` always works in the node's own axes. `XYZ`, `E` and `XYZE` always work in the world's axes.
+
+### Drawing the gizmo
+
+`gizmo(camera, scene)` returns the handles of the current mode as line segments in world space. Each point has a color: red for x, green for y and blue for z. The handle under the pointer is yellow. Draw the geometry with a `Line` in `SEGMENTS` mode, on a node at the origin, with `helper_material`. Call `gizmo` again after the node or the camera moves.
+
+### Differences from three.js
+
+three.js draws solid arrows and boxes with materials that ignore depth. Here each shape is drawn by its edges, and the depth test applies. The rings of `ROTATE_MODE` are drawn as half circles that face the eye, as in three.js.
+
+These parts are not ported:
+
+- The helper lines that three.js shows during a drag.
+- The limits `minX` to `maxZ` on a translation.
+- `setColors`, and touch input.
+- The `change` event, which three.js sends to ask for a render.
+
+A scale whose start point has no length along an axis keeps that axis's scale. three.js divides by zero there. The `E` picker is a flat ring, the shape of three.js's torus with two segments around its tube. The pickers are tested from both sides, which gives the same hits for closed shapes. The plane and the handles are found again at each event. In three.js a render between two events finds them.
+
+## ArcballControls
+
+`controls/arcball_controls.mojo`. The camera turns on a virtual trackball about a center. A drag that comes back to its start puts the camera back too. `ArcballControls(camera, target)` turns the camera to `target` and puts the trackball there.
+
+`handle(event, camera, scene, assets, width, height)` applies one event to the camera at once, as three.js does. A double click picks in `scene`. `update(camera, delta)` moves the clock and runs the animations. Then it does what three.js's `update` does. Call it once a frame. It returns `True` when three.js would send `change`.
+
+| Input | Change |
+|---|---|
+| Left drag | Turn about the center. |
+| Right drag, or Ctrl and a left drag | Pan. The center moves with the camera. |
+| Middle drag, or the wheel | Zoom toward the center. |
+| Shift and a middle drag, or Shift and the wheel | Change the field of view, and keep the center the same size. |
+| Double click on a mesh | Move the center to the point, and zoom in by `scale_factor`. |
+
+`set_mouse_action(operation, mouse, key)` changes the table. The operations are `PAN_OPERATION`, `ROTATE_OPERATION`, `ZOOM_OPERATION` and `FOV_OPERATION`. The inputs are `MOUSE_PRIMARY`, `MOUSE_MIDDLE`, `MOUSE_SECONDARY` and `MOUSE_WHEEL`. The keys are `NO_MODIFIER`, `CTRL_MODIFIER` and `SHIFT_MODIFIER`. The wheel can only zoom or change the field of view. `unset_mouse_action(mouse, key)` removes an action, and `operation_of(mouse, key)` reads one.
+
+| Member | Default | Meaning |
+|---|---|---|
+| `target` | the origin | Set it and call `update` to move the trackball there. A pan does not change it. |
+| `radius_factor` | 0.67 | The trackball's size, as a part of the smaller side of the view. Set it with `set_tb_radius`. |
+| `scale_factor` | 1.1 | The zoom of one wheel notch, and of a focus. |
+| `rotate_speed` | 1 | A factor on the turn. |
+| `enable_animations` | `True` | A turn let go goes on, and a focus takes time. |
+| `damping_factor` | 25 rad/s² | How fast a turn let go slows down, as an `AngularAcceleration`. |
+| `w_max` | 20 rad/s | The fastest a turn let go can start, as an `AngularVelocity`. |
+| `focus_animation_time` | 500 ms | How long a focus takes, as a `Duration`. |
+| `cursor_zoom` | `False` | Zoom toward the pointer. It needs `enable_pan`. |
+| `enable_pan`, `enable_rotate`, `enable_zoom`, `enable_focus` | `True` | Turn an operation off. |
+| `enable_grid` | `False` | Show a grid during a pan. |
+| `enable_gizmos` | `True` | Show the gizmo. |
+| `adjust_near_far` | `False` | Move the near and far planes with a zoom. |
+| `min_distance`, `max_distance` | 0, infinity | For a perspective camera, as a `Length`. |
+| `min_zoom`, `max_zoom` | 0, infinity | For an orthographic camera. |
+| `min_fov`, `max_fov` | 5°, 90° | As an `Angle`. |
+| `raycaster` | | Its `layers` select what a double click can pick. |
+
+### The trackball
+
+The pointer is read on a sphere about the center. Farther out, it is read on a hyperboloid, which joins the sphere smoothly. The turn is about the axis at right angles to the start and the point now. Its angle is the larger of the angle between them and their distance over the radius. A turn let go less than 120 ms after the last move goes on at the mean speed of the last two moves. It then slows by `damping_factor`.
+
+A focus moves the center to the point that a double click hits on a mesh. A line, points and a sprite have no face, so a double click passes over them, as in three.js. Two clicks count when each is shorter than 250 ms, and when they are less than 300 ms and 24 pixels apart.
+
+### State
+
+`copy_state(camera)` returns an `ArcballSnapshot`. It holds the fields that three.js writes to the clipboard as JSON. These are the camera's matrix, up, near, far, zoom and field of view, the gizmo's matrix, and `target`. `paste_state(camera, snapshot)` puts them back. It refuses a snapshot that no camera can take:
+
+- A field of view outside a half turn.
+- A near plane behind the camera.
+- A far plane that is not beyond the near plane.
+- A zoom that is not positive.
+
+`save_state(camera)` records the camera and the trackball. `reset(camera)` puts them back. Before a `save_state`, `reset` goes to where the controls began.
+
+### Drawing the gizmo and the grid
+
+`gizmo()` returns the trackball as three circles in world space: red about x, green about y and blue about z. Draw them with a `Line` in `SEGMENTS` mode on a node at the origin. Use `helper_material(controls.gizmo_opacity(), transparent=True)`. The opacity is 1 during a turn and 0.6 at other times. `set_gizmos_visible(False)` hides the gizmo.
+
+`grid()` returns the grid that three.js shows during a pan with `enable_grid`. It faces the camera through the center where the pan began. It is three times the view, with 60 cells each way. Both return an empty geometry when there is nothing to draw. Call them again each frame.
+
+### Differences from three.js
+
+The camera is read at each call and written back. Its `up` is always its own y axis. After a turn, three.js sets `up` to the first `up` turned by the camera. That is the same for a first `up` of +y. For another first `up`, three.js's `up` can point along the view.
+
+The controls read time from `update`. An event happens at the time of the last `update`. A pointer is read at the center of its pixel. A camera that rides a scene node is refused, as three.js requires.
+
+`enable_gizmos` hides the gizmo, as three.js documents. three.js has the member but does not read it. three.js works out the grid's cells in floating point, and here they are 60.
+
+Touch input is not ported. So there is no turn about the view axis, which only touch starts in three.js. The `start` and `end` events are not ported either.
+
+## How the ports were checked
+
+The tests hold each control to three.js r180's own numbers, `DragControls`, `TransformControls` and `ArcballControls` included. The three.js controls ran headless in Node, with the same camera, view and input as each test.
 
 ## Limits
 
-The window does not ask the terminal for its size. Give a size that fits. A terminal smaller than the frame wraps or cuts it.
+The window asks the terminal its size with xterm's `ESC [ 18 t`, which works on every platform, where `ioctl` does not. A terminal that does not answer sends no `RESIZE`. Give such a terminal a size that fits: a terminal smaller than the frame wraps or cuts it. `examples/viewer.mojo` asks once a second and follows the answer.
 
 The window needs a terminal that speaks xterm's sequences. The current terminals on Linux and macOS do, and so does Windows Terminal under WSL 2.
 

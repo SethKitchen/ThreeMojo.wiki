@@ -77,7 +77,9 @@ three.js: `SpotLight(color, intensity, distance, angle, penumbra, decay)` and `S
 
 ## Rect area
 
-`lights/ltc.mojo`. A rectangle that glows: three.js's `RectAreaLight`. The node is the rectangle's center. The rectangle shines along the node's -z, as a camera looks. Its width runs along the node's x and its height along its y. A scaled node makes a larger rectangle, as it does in three.js.
+`lights/ltc.mojo`. A rectangle that glows: three.js's `RectAreaLight`. The node is the rectangle's center. The rectangle shines along the node's -z, as a camera looks. Its width runs along the node's x and its height along its y.
+
+Only `width` and `height` set the size. The node's scale does not change it, as three.js takes only the node's rotation.
 
 ```mojo
 var panel = Object3D()

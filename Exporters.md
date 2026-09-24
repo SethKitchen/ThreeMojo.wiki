@@ -1,6 +1,6 @@
 # Exporters
 
-`exporters/gltf.mojo`, `exporters/obj.mojo`, `exporters/stl.mojo` and `exporters/ply.mojo` write a scene and its assets to model files. Each file reads back through the matching loader in `loaders/` to the same geometry. A glTF file also reads back to the same node transforms and materials. three.js: `GLTFExporter`, `OBJExporter`, `STLExporter` and `PLYExporter`.
+`exporters/gltf.mojo`, `exporters/obj.mojo`, `exporters/stl.mojo` and `exporters/ply.mojo` write a scene and its assets to model files. `exporters/exr.mojo` writes an HDR image, and `exporters/ktx2.mojo` a texture. `exporters/usdz.mojo` writes a scene for AR Quick Look. Each file reads back through the matching loader in `loaders/` to the same geometry. A glTF file also reads back to the same node transforms and materials. three.js: `GLTFExporter`, `OBJExporter`, `STLExporter` and `PLYExporter`.
 
 To write a scene as three.js JSON, see [Scene JSON](Scene-JSON).
 
@@ -14,18 +14,32 @@ write_ply("out/model.ply", scene, assets, PLY_BINARY_LITTLE_ENDIAN)
 
 | Function | Meaning |
 |---|---|
-| `export_gltf(scene, assets, container, binary_name, only_visible) -> GltfFiles` | A glTF 2.0 file, and its `.bin` for `GLTF_SEPARATE`. |
-| `write_gltf(path, scene, assets, container, only_visible)` | Write a `.gltf` or a `.glb` file. |
+| `export_gltf(scene, assets, container, binary_name, only_visible, cameras, animations) -> GltfFiles` | A glTF 2.0 file, and its `.bin` for `GLTF_SEPARATE`. |
+| `write_gltf(path, scene, assets, container, only_visible, cameras, animations)` | Write a `.gltf` or a `.glb` file. |
 | `export_obj(scene, assets) -> String` | The text of an OBJ file. |
 | `write_obj(path, scene, assets)` | Write an OBJ file. |
 | `export_stl(scene, assets, format) -> List[UInt8]` | The bytes of an STL file. |
 | `write_stl(path, scene, assets, format)` | Write an STL file. |
 | `export_ply(scene, assets, format) -> List[UInt8]` | The bytes of a PLY file. |
 | `write_ply(path, scene, assets, format)` | Write a PLY file. |
+| `export_exr(width, height, data, compression, type) -> List[UInt8]` | An OpenEXR file of RGBA floats. See [EXR](#exr). |
+| `export_exr_half(width, height, data, compression, type) -> List[UInt8]` | An OpenEXR file of RGBA halves. |
+| `export_exr_image(image, compression, type) -> List[UInt8]` | An OpenEXR file of a `FloatImage`. |
+| `export_ktx2(texture, channels, half, writer) -> List[UInt8]` | A KTX 2.0 file of a texture. See [KTX2](#ktx2). |
+| `export_ktx2_volume(texture, channels, half, writer) -> List[UInt8]` | A KTX 2.0 file of a `Data3DTexture`. |
+| `export_usdz(scene, assets, cameras, options) -> List[UInt8]` | A USDZ archive for AR Quick Look. See [USDZ](#usdz). |
+| `usdz_files(scene, assets, cameras, options) -> UsdzFiles` | The files of the archive: `model.usda`, the geometries and the textures. |
+| `zlib_deflate(data, level) -> List[UInt8]`, `deflate(data, level)` | A zlib or a raw DEFLATE stream, as fflate writes it. These are in `render/deflate.mojo`. |
 
 ## glTF
 
-`export_gltf` writes the nodes, the meshes, the materials and the textures of a scene. `read_gltf` reads the file back. See [Model files](Model-files).
+`export_gltf` writes the nodes, the meshes, the materials and the textures of a scene. It also writes the lights, the cameras, the skins, the morph targets, the instances, the lines, the points and the animation clips. `read_gltf` reads the file back. See [Model files](Model-files).
+
+```mojo
+var files = export_gltf(
+    scene, assets, GLB, cameras=cameras, animations=clips
+)
+```
 
 ### Containers
 
@@ -48,6 +62,8 @@ The nodes keep the scene order. Node `k` of the file is the `k`th node that the 
 ### Meshes
 
 The meshes on one node become one glTF mesh with one primitive each. `read_gltf` reads each primitive back as one `Mesh` on that node.
+
+A mesh that wears a list of materials writes one primitive for each group, as three.js's `processMesh` writes it. Each primitive has the slice of the index that the group draws, and the material of the group. A geometry without an index gets one for the slice. A group whose material is not in the list writes nothing, because nothing is drawn for it. three.js writes it with no material. A node whose meshes write no primitive gets no mesh.
 
 | Attribute | Meaning |
 |---|---|
@@ -80,7 +96,9 @@ Every material is written as a metallic-roughness material.
 | `DOUBLE_SIDE` | `doubleSided`. |
 | `BASIC` | The `KHR_materials_unlit` extension. |
 
-Every extension that the writer uses is listed once in `extensionsUsed`. The writer lists none in `extensionsRequired`, as three.js does.
+A `STANDARD` or `PHYSICAL` material with a `bump_map` writes the `EXT_materials_bump` extension, as three.js does. The extension holds `bumpTexture` and `bumpFactor`, the `bump_scale`. `read_gltf` reads it back as a `PHYSICAL` material, as three.js does. Another kind with a bump map writes no bump map.
+
+Every extension that the writer uses is listed once in `extensionsUsed`. Only `EXT_mesh_gpu_instancing` is listed in `extensionsRequired`, as three.js lists it. A reader without it draws one instance, not all of them.
 
 ### Physical extensions
 
@@ -111,9 +129,105 @@ The sheen roughness is in the alpha channel of its texture. The written image ke
 
 glTF has no sheen amount. `read_gltf` reads a sheen of one, as three.js does. The renderer multiplies the sheen color by the amount, so the writer writes the color times the amount. The material draws the same after it is read back.
 
+### What a node carries
+
+A glTF node carries one mesh, one skin, one camera and one light. The writer puts on one node everything that rides one scene node. These are the rules for each kind of thing.
+
+#### Lights
+
+A directional light, a point light and a spot light are written with the `KHR_lights_punctual` extension, as three.js's `GLTFLightExtension` writes them. Each light is one entry of the extension's `lights`, and its node names that entry.
+
+| Property | glTF |
+|---|---|
+| The node's name | `name`, when the node has one. |
+| `color` | `color`, in linear light. |
+| `intensity` | `intensity`. |
+| The kind | `type`: `directional`, `point` or `spot`. |
+| `distance` of a point or spot light | `range`, when it is above zero. |
+| `angle` and `penumbra` of a spot light | `spot.outerConeAngle` is the angle. `spot.innerConeAngle` is `(1 - penumbra) * angle`. |
+
+glTF points a directional light and a spot light down the -z axis of its node. The writer does not write the target. A target that is a child of the light's node, on its -z axis, keeps the direction. `read_gltf` adds such a target. Any other target loses its direction, and three.js only warns.
+
+glTF lights fall off with a decay of two. The writer does not write the decay.
+
+An ambient light, a hemisphere light, a rect area light and a light probe have no glTF form. The writer leaves them out, as three.js does.
+
+#### Cameras
+
+The `cameras` argument is a `CameraList`. Each camera rides a node of the scene, and the node names the camera. A camera on a hidden node is left out with the node.
+
+| Camera | glTF |
+|---|---|
+| `PerspectiveCamera` | `perspective`: `aspectRatio`, `yfov` in radians, `zfar` and `znear` in meters. |
+| `OrthographicCamera` | `orthographic`: `xmag` and `ymag`, half the width and half the height, and `zfar` and `znear` in meters. |
+
+The camera's `name` is the node's name. The zoom and the view offset are not written, as three.js does not write them.
+
+#### Morph targets
+
+A geometry's morph targets are the primitive's `targets`, as three.js writes them. Each target has a `POSITION` and, when the geometry has morph normals, a `NORMAL`. glTF holds offsets. Thus a geometry without `morph_relative` has the base taken off each target.
+
+The glTF mesh writes `weights`, the `morph_influences` of the mesh. It writes `extras.targetNames`, from the geometry's `morph_names`. A target with no name is named by its index, as three.js names it. `read_gltf` reads the names back into `morph_names`.
+
+All primitives of one glTF mesh have one set of targets and one set of weights. Thus the meshes on one node must have as many morph targets and wear one set of influences. An instanced mesh, a line and points on such a node add zero weights, as three.js starts them at zero.
+
+#### Skins
+
+A skinned mesh writes `JOINTS_0` as unsigned shorts and `WEIGHTS_0` as floats. Its node gets a skin, as three.js's `processSkin` writes it.
+
+| Skin | Value |
+|---|---|
+| `joints` | The node of each bone. |
+| `skeleton` | The node of the first bone. |
+| `inverseBindMatrices` | The inverse bind of each bone, times the `bind_matrix` of the mesh. |
+
+The skinned meshes on one node must share one skeleton and one bind matrix. A node with a skinned mesh carries no other mesh, line or points, since glTF skins the whole mesh of a node.
+
+#### Instances
+
+An instanced mesh writes the `EXT_mesh_gpu_instancing` extension on its node, as three.js's `GLTFMeshGpuInstancing` writes it. The matrix of each instance is split into `TRANSLATION`, `ROTATION` and `SCALE`. The colors of the instances are `_COLOR_0`, in linear light, when the mesh has colors.
+
+The instanced meshes on one node must place and color their instances alike. A node with an instanced mesh carries no other mesh, line or points, since glTF instances the whole mesh of a node.
+
+#### Lines and points
+
+A line and points are primitives of their own mode, as three.js writes them. The geometry has no index here, so the primitive has none.
+
+| Object | `mode` |
+|---|---|
+| `Points` | `POINTS`, 0. |
+| `Line` with `SEGMENTS` | `LINES`, 1. |
+| `Line` with `LOOP` | `LINE_LOOP`, 2. |
+| `Line` with `STRIP` | `LINE_STRIP`, 3. |
+
+The material is written as every other material is. A `BASIC` material writes `KHR_materials_unlit`. The point size is not written, because glTF has no point size.
+
+### Animations
+
+The `animations` argument is a list of `AnimationClip`s. Each clip becomes one glTF animation, as three.js's `processAnimation` writes it. An unnamed clip is named `clip_` and its index.
+
+| Track | Channel `path` |
+|---|---|
+| `POSITION` of a node | `translation`. |
+| `QUATERNION` of a node | `rotation`. |
+| `SCALE` of a node | `scale`. |
+| `MORPH_INFLUENCE` or `SKINNED_MORPH_INFLUENCE` | `weights`, on the node of the mesh. |
+
+A `STEP` track is written `STEP`. A `CUBIC_SPLINE` track is written `CUBICSPLINE`, with each key's in-tangent, value and out-tangent in that order. Every other track is written `LINEAR`, as three.js writes it. Each sampler's `input` has the `min` and the `max` that the specification requires.
+
+A glTF `weights` channel drives every target of a node at once. Thus the writer merges the morph tracks of one node into one channel, as three.js's `mergeMorphTargetTracks` merges them:
+
+1. The channel starts with the keys of the first track. Every other target is zero at each key.
+2. Each next track gives its value at every key of the channel. A step track holds its last key, and a linear track is blended.
+3. Each key of that track is added to the channel, unless a key is within a millisecond of it. A new key starts with the channel's own value at that time.
+
+A cubic spline merges only with cubic splines at the same times. three.js refuses to merge a cubic spline at all.
+
+A track on a node that is not written is left out. So is a track of any other kind: `VISIBLE`, a material, a light or a camera. three.js leaves such a track out and warns. A clip left with no channel is not written, since a glTF animation needs one.
+
 ### Textures
 
-Each texture becomes a PNG image and a sampler. The sampler holds the wrap, the filter and whether the texture has a mip chain.
+Each texture becomes a PNG image and a sampler. The sampler holds the wrap, the filter and whether the texture has a mip chain. Each distinct image is written once, as three.js's `processImage` caches it. Two textures with the same pixels and size share one image, and each keeps its own sampler.
 
 The `v` coordinate of glTF runs down from the top of the image. The `v` coordinate of this renderer runs up from the bottom. Thus the writer turns the image upside down, as three.js does for a `flipY` texture. A texture from `read_gltf` has this flip in its `repeat` and `offset`. The writer keeps the image of such a texture as it is.
 
@@ -125,11 +239,15 @@ A texture with an `offset`, a `repeat`, a `rotation` or a `center` is written wi
 
 glTF keeps roughness in green and metalness in blue, in one image. When the two maps are one texture, the writer writes it once. When they are different textures, the writer combines them into one image, as three.js does. The combined image has red at zero, and white in a channel that has no map. The two maps must have one transform and one channel, because one texture reference holds them.
 
+three.js writes the transform of the metalness map for both and only warns. This port refuses the pair, because the roughness map would then read back at the wrong place. Every other map keeps its own transform and channel.
+
 ## OBJ
 
 `export_obj` writes each mesh as one `o`, named after its node. Then it writes the positions as `v`, the texture coordinates as `vt`, the normals as `vn` and the triangles as `f`. The corner numbers count from one across the whole file, as three.js counts them. `read_obj` reads each mesh back as one object with a non-indexed geometry.
 
 `export_obj` refuses a name that `read_obj` reads back differently: a name with `#`, or with spaces other than one space between words.
+
+A mesh that wears a list of materials writes each group that it draws as a run of faces, in the order of the groups. Each run starts with `usemtl material` and the id of its material, for example `usemtl material3`. A material here has no name, so the id names it. `read_obj` reads the runs back as groups. three.js writes a `usemtl` only for one named material, and no groups.
 
 ## STL
 
@@ -155,6 +273,98 @@ glTF keeps roughness in green and metalness in blue, in one image. When the two 
 
 A mesh without a property writes zeros for a normal and a texture coordinate, and white for a color, as three.js does. The format is `PlyFormat` from `loaders/ply.mojo`: `PLY_ASCII`, the default, `PLY_BINARY_LITTLE_ENDIAN` or `PLY_BINARY_BIG_ENDIAN`.
 
+## EXR
+
+`exporters/exr.mojo` writes RGBA texels as an OpenEXR file. three.js: `EXRExporter`. `render.exr.decode` reads the file back.
+
+```mojo
+var bytes = export_exr_image(image, ZIP_COMPRESSION, HALF_SAMPLES)
+```
+
+- `export_exr` takes the `Float32` texels of a three.js `FloatType` data texture. `export_exr_half` takes the half bits of a `HalfFloatType` one. Both take four values a texel, from the bottom row up.
+- `export_exr_image` takes a `FloatImage`, from the top row down. `decode` gives the same image back.
+- The compression is `NO_COMPRESSION`, `ZIPS_COMPRESSION` (one line a block) or `ZIP_COMPRESSION` (sixteen lines a block, the default).
+- The sample type is `HALF_SAMPLES` (the default) or `FLOAT_SAMPLES`. A half is made as three.js's `DataUtils.toHalfFloat` makes it: the extra bits are cut off, and a value is clamped to 65,504.
+- The channels are `A`, `B`, `G` and `R`. The header has the attributes that three.js writes, in its order.
+
+zlib is a port of fflate 0.8.2, the library that three.js exports with. `render/deflate.mojo` gives the same bytes as fflate at each level from 0 to 9.
+
+### Differences from three.js
+
+three.js writes two kinds of block that its own `EXRLoader` reads wrong values from. This port writes them as OpenEXR says:
+
+- The last block of a `ZIP_COMPRESSION` file, when the height is not a multiple of 16. three.js compresses it at the size of a full block, with bytes of the block before it. This port compresses only the real lines.
+- A block that zlib does not make smaller, for example in a small image. A reader takes such a block as raw lines. three.js writes the zlib stream. This port writes the raw lines.
+
+Every other block, and the header, are the bytes that three.js writes. A NaN is written as three.js writes it on x86-64: `0xFE00` as a half, and `0x7FC00000` as a float. An image with no texels, or data of the wrong length, is refused.
+
+## KTX2
+
+`exporters/ktx2.mojo` writes a texture as a KTX 2.0 file. three.js: `KTX2Exporter`. `render.ktx2.read` reads the file back to the same texels.
+
+```mojo
+var bytes = export_ktx2(texture)
+var sky = export_ktx2(hdr, half=True)
+```
+
+- The file has one level, the texture's full size, with no supercompression.
+- `channels` is 4, 2 or 1: the first channels of each texel, three.js's `RGBAFormat`, `RGFormat` or `RedFormat`.
+- A byte texture is written as bytes: `SRGB` with the sRGB transfer function, and `LINEAR` with the linear one.
+- A float texture is written as floats, or as halves when `half` is on. It must be `LINEAR`. A half is made as three.js's `DataUtils.toHalfFloat` makes it.
+- The rows are written in the order the texture holds them, as three.js writes a data texture's array.
+- The key and value data has one key, `KTXwriter`. Its value is `writer`, `ThreeMojo` by default. three.js writes `three.js` and its revision.
+- A texture here has no `NoColorSpace`, so the primaries are always BT.709, three.js's for `LinearSRGBColorSpace`.
+
+## USDZ
+
+`exporters/usdz.mojo` writes a scene as a USDZ archive. three.js: `USDZExporter`.
+
+```mojo
+var archive = export_usdz(scene, assets, cameras)
+```
+
+The archive is a ZIP file that is not compressed. Each file's data starts at a multiple of 64 bytes. It holds:
+
+- `model.usda`: a `Root` `Xform`, a `Scenes` scope and a `Scene` `Xform` that holds the nodes, then a `Materials` scope.
+- `geometries/Geometry_<id>.usda`: one `Mesh` for each geometry, with its triangles, normals, points, texture coordinates and colors.
+- `textures/Texture_<id>_true.png`: one PNG for each texture.
+
+| Node | USD |
+|---|---|
+| A node with one mesh of a `STANDARD` or `PHYSICAL` material | An `Xform` that references its geometry file and binds its material. |
+| A node with one mesh of another material | Not written, and nothing under it, as in three.js. |
+| A node with one camera of `cameras` | A `Camera`, with its clipping range and apertures. A perspective camera has a film gauge of 35 and a focus of 10, as in three.js. |
+| A node with more than one mesh or camera | An `Xform` with one child for each. three.js has no such node. |
+| Any other node | An `Xform`. |
+
+| `UsdzOptions` field | three.js option | Default |
+|---|---|---|
+| `anchoring_type` | `ar.anchoring.type` | `plane` |
+| `plane_alignment` | `ar.planeAnchoring.alignment` | `horizontal` |
+| `include_anchoring_properties` | `includeAnchoringProperties` | `True` |
+| `only_visible` | `onlyVisible` | `True` |
+| `quick_look_compatible` | `quickLookCompatible` | `False` |
+
+Each material is a `UsdPreviewSurface`. It has the color or the map, the emissive color or map, the normal map, the ao map, the roughness, the metalness and the opacity. A `PHYSICAL` material also has the clear coat and the index of refraction. Each map has a `UsdTransform2d` of the texture's repeat, offset and rotation.
+
+### Numbers
+
+The text is the text that three.js writes for a scene whose numbers are short decimals:
+
+- A vertex value has seven significant digits, as three.js writes it.
+- A color is the linear double that three.js's `setHex` gives for the same sRGB bytes.
+- Another number is held here as a `Float32` and in three.js as a double. It is written as the shortest text that reads back to the `Float32`, so `0.1` is `0.1`.
+- A matrix is this port's `Float32` matrix. A turn that a `Float32` cannot hold exactly is written a few units apart in the last digits.
+
+`loaders/js_number.mojo` has the JavaScript number text that this uses: `js_number_text`, `js_float32_text`, `js_to_precision` and `js_to_fixed`.
+
+### Differences from three.js
+
+- Each texture is written as its own pixels, as a PNG from `render.png`, at its own size. three.js draws it on a canvas and scales it to `maxTextureSize`.
+- A texture file is named for the texture's id. three.js names it for the id of its source.
+- Each file's data starts at a multiple of 64 bytes. three.js pads each file by a count that is right only for the first file.
+- A geometry that is not whole triangles is refused. three.js throws a `RangeError`.
+
 ## World space
 
 OBJ, STL and PLY hold no transforms. Thus their writers put each vertex through the world matrix of its node, as three.js does. Each normal goes through the normal matrix and is made unit length. The scene must be current. Call `scene.update()` first, or the writer raises.
@@ -177,15 +387,23 @@ A number is written as the shortest text that reads back to the same `Float32`. 
 - A combined metallic-roughness image needs two maps of one size. three.js scales them to one size.
 - A node that keeps its own matrix writes `matrix`. Every other node writes its translation, its rotation and its scale. three.js writes `matrix` unless you set `trs`.
 - An empty geometry is refused by `export_gltf`. glTF does not allow a buffer view of zero bytes.
+- An orthographic camera writes half its width as `xmag`, as the specification says. three.js writes twice `right`, and then the camera reads back twice as wide. A box that is not centered on its axis is refused.
+- A camera is named after its node. three.js names it after its type, `PerspectiveCamera` or `OrthographicCamera`.
+- Cubic spline morph tracks at the same times are merged. three.js refuses them.
+- A clip with no channel is left out. three.js writes it with no channels.
+- The things that ride one scene node share one glTF node. Thus two lights or two cameras on one node are refused. In three.js each of them is a node of its own.
 
 ## Not written
 
-- Lights, cameras, animations, skins and morph targets.
-- Instanced, batched and skinned meshes, lines, points and sprites.
-- Bump maps, alpha maps, light maps, specular maps, displacement maps, environment maps, matcaps and gradient maps.
-- The groups of a geometry. A mesh has one material.
+- Ambient, hemisphere and rect area lights, and light probes. glTF has no form for them.
+- The decay of a light, the target of a directional or spot light, and the zoom and view offset of a camera.
+- Tracks of the visibility, a material, a light or a camera.
+- A morph target of colors. glTF allows only positions, normals and tangents.
+- Batched meshes and sprites.
+- Alpha maps, light maps, specular maps, displacement maps, environment maps, matcaps and gradient maps.
+- The groups of a geometry of a mesh with one material, as in three.js.
 - A `BACK_SIDE` material is written single-sided, as three.js writes it. glTF has no back side.
-- OBJ materials and a material library. three.js writes none.
+- OBJ materials and a material library. three.js writes none. Only the `usemtl` names of a mesh that wears a list are written.
 
 ## Errors
 
@@ -198,9 +416,35 @@ The writers raise for:
 - An index entry past the last vertex, or a geometry without an index that is not whole triangles.
 - A blank texture, or a texture with a wrap, filter, color space or channel that is none of its named values.
 - A roughness map and a metalness map that are not one size, or that do not share one transform and one channel.
+- Two lights or two cameras on one node, or a light or a camera on a node that is not in the scene.
+- A light of a kind that is not a named one, or one that `Light.validate` refuses.
+- An orthographic camera whose box is not centered on its axis.
+- A skinned mesh and anything else on one node, or skinned meshes on one node with different skeletons or bind matrices.
+- A bone on a node that is not written.
+- A skinned geometry without four `skinIndex` and four `skinWeight` values a vertex.
+- A skin index that is not a whole number that names a bone.
+- An instanced mesh and anything else on one node, or an instanced mesh with no instances.
+- Instanced meshes on one node that place or color their instances differently.
+- Meshes on one node with different counts of morph targets or different influences.
+- Morph normals in a geometry without `normal` and without `morph_relative`.
+- A line or points on an indexed geometry.
+- A morph track on a mesh that is not there, or on a target that the mesh does not have.
+- A node track on a node that is not in the scene, and cubic spline morph tracks that cannot merge.
 - A number that is not finite.
 - A stale scene, or a node whose world matrix flattens an axis, for OBJ, STL and PLY.
+- An EXR image with no texels, or data that is not four values a texel.
+- An EXR compression other than none, ZIPS or ZIP, or a sample type other than HALF or FLOAT.
+- A DEFLATE level that is not from 0 to 9.
+- A KTX2 texture that is blank, or a channel count that is not 1, 2 or 4.
+- A KTX2 byte texture asked for halves, or a float texture that is `SRGB`.
+- A USDZ mesh that names a node that is not in the scene.
+- A USDZ geometry with no position, or that is not whole triangles.
+- A USDZ texture with a wrap or a channel that is not valid.
 
 ## Example
 
-`tests/test_gltf_exporter.mojo` writes a scene in the three containers and reads each file back with `read_gltf`. `tests/test_model_exporters.mojo` does the same for OBJ, STL and PLY.
+`tests/test_gltf_exporter.mojo` writes a scene in the three containers and reads each file back with `read_gltf`. `tests/test_model_exporters.mojo` does the same for OBJ, STL and PLY. `tests/test_exr_export.mojo` compares EXR files with the files that three.js 0.180 writes, in `assets/exr_export/three.json`. `tests/test_deflate.mojo` compares zlib and DEFLATE streams with fflate's, in `assets/deflate/fflate.json`, and Huffman code lengths with fflate's, in `assets/deflate/trees.json`.
+
+`tests/test_ktx2_export.mojo` compares KTX2 files with the files that three.js writes, in `assets/ktx2_export/three.json`. `tests/test_usdz.mojo` compares the `.usda` files with the files that three.js writes, in `assets/usdz/three.json`. `tests/test_js_number.mojo` compares the number text with V8's, in `assets/js_number/v8.json`.
+
+`tests/test_gltf_export_scene.mojo` writes a scene with lights, cameras, a morph target, a skin, instances, lines, points and a clip. It compares the JSON with `assets/gltf/three_export.gltf`, which three.js 0.180 wrote for the same scene. It also reads both files and compares the two scenes. `assets/gltf/three_export.mjs` writes the three.js file in Node.

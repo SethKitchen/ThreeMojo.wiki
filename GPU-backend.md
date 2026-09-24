@@ -21,7 +21,7 @@ MAX 26.6.0 and an accelerator. See [How to use the GPU backend](How-to-use-the-G
 | `flatten_fog(fog) -> List[Float32]` | The fog buffer, six floats. The kind crosses as a kernel argument. |
 | `flatten_programs(programs) -> List[Float32]` | Every [node program](Node-materials), end to end, as it follows the fog in the fog buffer. |
 | `program_starts(programs) -> List[Int]` | Where each node program starts in the fog buffer. |
-| `flatten_textures(store)` | Every texture in one buffer, with a descriptor table. |
+| `flatten_textures(store)` | Every texture in one buffer, with a descriptor table. See [Texture table](#texture-table). |
 | `triangle_state(corners) -> List[Int32]` | Texture, blend, material kind, emissive map and alpha map per triangle. |
 
 ## GpuRenderer
@@ -34,7 +34,9 @@ Hold one across frames. The device buffers survive between draws.
 | `set_textures(store, cubes=CubeTextureStore())` | Upload every texture, then every cube texture's six faces and its [PMREM](Textures#pmrem) after them, seven rows a cube. All or nothing. |
 | `draw(corners, background, mode, lighting, fog, tone_mapping, exposure, lines, draws, scissor, points, backdrop, line_width, transmission, programs)` | Rasterize into the device target. `programs` is `Frame.programs` from `Renderer.prepare_frame`: the node programs, with the frame's time and view. `transmission` is what `Renderer.transmission_target` returns, or an empty target when nothing transmits. `backdrop` is what `Renderer.backdrop` returns, or none: the scene's image background, painted before anything is drawn. `scissor` is a `Rect` the draw may touch, or none for the whole target. A pixel outside it is neither cleared nor drawn, so the target keeps it between draws; see [Renderer](Renderer#viewport-and-scissor). Pass `Lighting(scene, visible=camera.visible_layers())` and `FogView(scene.fog, view)`, the values `Renderer.render` uses. `lines` are two corners a segment, `points` are one corner a [point](Points-and-sprites), and `draws` is the order, all from `Renderer.prepare_frame`. An empty order draws every triangle, then every segment, then every point. The kernel tone maps each pixel as `RenderTarget.resolve` does. |
 | `read_back() -> Framebuffer` | Copy color and depth to the host. |
-| `read_back_target(type=UNSIGNED_BYTE_TARGET, outputs=color_only()) -> RenderTarget` | Copy the light before the tone mapping, the normal, the depth and the data flag into a host target. See [Float render targets](Render-target-and-framebuffer#float-render-targets) and [Multiple render targets](Render-target-and-framebuffer#multiple-render-targets). |
+| `read_back_target(type=UNSIGNED_BYTE_TARGET, outputs=color_only(), samples=0) -> RenderTarget` | Copy the light before the tone mapping, the normal, the depth and the data flag into a host target. With `samples`, resolve the samples on the device first. See [Float render targets](Render-target-and-framebuffer#float-render-targets), [Multiple render targets](Render-target-and-framebuffer#multiple-render-targets) and [Multisampled targets on the GPU](#multisampled-targets-on-the-gpu). |
+| `read_back_layer(target, layer, level=0)` | Read back into one layer and one level of a [layered target](Render-target-and-framebuffer#layered-render-targets), with that image's type, outputs and samples. |
+| `copy_framebuffer_to_texture(texture, position=TexelPoint(0, 0, 0), level=0)` | `read_back`, then the host's [copy](Render-target-and-framebuffer#texture-copies) into a texture. |
 
 `draw` checks every triangle's state, every segment's state, every point's state and every draw's run on the host before it launches. It checks every texture id, the alpha test, the tone mapping curve and the exposure the same way. The kernel cannot raise.
 
@@ -44,13 +46,29 @@ An alpha map must be `LINEAR` and `IGNORED`. `draw` asks that of the descriptors
 
 An antialiased frame is drawn at `Renderer.supersampled()`'s size and shrunk with `render.antialias.downsample`. Pass that renderer's `render_scale` as the draw's `line_width`, or every line thins out when the frame is averaged down. The CPU renderer resolves in linear light instead, which the GPU cannot do while it returns bytes; see [Renderer](Renderer#anti-aliasing). A texture's `anisotropy` crosses in the descriptor table, and the kernel takes the same taps the host takes; see [Textures](Textures#anisotropy).
 
+### Multisampled targets on the GPU
+
+A multisampled target is drawn at the size of its sample grid and resolved by a second kernel. The rasterize kernel gains no argument. It binds thirty-one, which is the most Metal allows.
+
+To draw one, prepare the frame with `Renderer.multisampled(samples)`. Hold a `GpuRenderer` of that renderer's size, and pass its `render_scale` as the draw's `line_width`. Then call `read_back_target(type, outputs, samples)`.
+
+`read_back_target` launches `resolve_kernel` with one thread for each resolved pixel. The kernel reads the samples from the depth buffer's planes, where the rasterize kernel left them. It calls `resolve_block`, the function the host's `RenderTarget.resolve_samples` calls. It writes the result into a buffer in the same plane layout, and only that buffer comes back. So the two backends resolve with the same arithmetic, and `tests/test_gpu.mojo` compares them.
+
+This layout was chosen for three reasons:
+
+- A resolve is a second launch after the draw, as a GPU's resolve is. So it takes its own seven arguments and leaves the rasterize kernel's thirty-one alone.
+- The samples already sit in the depth buffer's planes. A per-target sample buffer inside the rasterize kernel needs an argument or a second layout in an existing buffer, and neither buys a thing.
+- The resolved buffer lives for one read back. The draw's buffers keep their size, and a frame with no samples pays nothing.
+
+The stencil is not read back. The rasterize kernel keeps it in a local number per pixel.
+
 ## Parity with the CPU
 
 Coverage is integer arithmetic and matches the CPU exactly. Shading is floating point and matches within one level per channel, because the device fuses multiply and add. `tests/test_gpu.mojo` holds both backends to those standards on hand-built triangles and on whole prepared scenes.
 
 The kernel calls the same functions as the CPU for the fill rule, texture wrapping and texel blending. It shares the light falloff, the spot light's rim and the Blinn-Phong highlight. It shares the fog factor, the normal and depth packing, and the tone mapping curves too. See [Why the CPU and GPU share code](Why-the-CPU-and-GPU-share-code).
 
-The state table carries `STATE_PER_TRIANGLE` entries per triangle, thirty-four at present. `triangle_state` writes them from the first corner, in this order:
+The state table carries `STATE_PER_TRIANGLE` entries per triangle, thirty-five at present. `triangle_state` writes them from the first corner, in this order:
 
 | Column | Entry |
 |---|---|
@@ -66,6 +84,9 @@ The state table carries `STATE_PER_TRIANGLE` entries per triangle, thirty-four a
 | 23 to 27 | The sheen color, sheen roughness, iridescence, iridescence thickness and anisotropy maps. See [Materials](Materials#sheen). |
 | 28 | Where the triangle's node program starts in the fog buffer, or -1 for none. |
 | 29 to 33 | The specular intensity, specular color, clearcoat, clearcoat roughness and clearcoat normal maps. See [Materials](Materials#specular-and-clearcoat-maps). |
+| 34 | The normal map type's value, `STATE_NORMAL_MAP_TYPE`. See [Materials](Materials#normal-maps-and-bump-maps). |
+
+A triangle's `TextureFrames` ride its vertex lanes, from `LANE_ENV_ROTATION`. The first nine numbers turn the environment's lookup, then the refraction ratio, then nine numbers of the mesh's normal matrix for an object-space normal map. The kernel turns a direction with `Basis3.turn` and bends one with `env_direction`, the host's own functions. It reads an object-space normal map with `object_space_normal`, as the host does.
 
 Each map column holds a texture id, or `NO_TEXTURE` for none. The `STATE_` constants in `render/gpu.mojo` name every column. A `TOON` triangle's ramp is the gradient map column. The kernel reads the ramp's top row straight out of the texel buffer, with the host's own `toon_index`.
 
@@ -82,6 +103,27 @@ The kernel calls `volume_refraction`, the host's own function, over a source tha
 The light buffer begins with three floats of camera position at `LIGHTS_EYE`, then three at `LIGHTS_TOWARD`. Those three hold the zero vector for a converging projection, and one unit direction for a parallel one. The kernel passes both to `toward_eye_at`, the host's own function. The camera's own up axis follows at `LIGHTS_UP`, for the frame a `MATCAP` surface is looked up in.
 
 The scale every lit sum takes is at `LIGHTS_SCALE` and the count of rect area lights at `LIGHTS_RECT_COUNT`. The light probes' 27 coefficients follow at `LIGHTS_PROBE`; see [Lights](Lights#light-probes). The lights follow at `LIGHTS_FIRST`. The rect area lights come last among them, then the LTC tables when there is one, then the shadow maps, then the spot light maps. See [Lights](Lights#rect-area), [Lights](Lights#shadows) and [Lights](Lights#spot-light-maps).
+
+### Texture table
+
+The texture table holds `TABLE_COLUMNS` entries per texture, twenty-one at present. Each map has its own sampler, transform and channel, and the table carries them. The lanes and the state columns do not change: a triangle names its maps by id, and each id has one row.
+
+| Column | Entry |
+|---|---|
+| 0 to 9 | The byte offset, the width, the height, `wrap_s`, `mag_filter`, the color space, the level count, the alpha mode, the anisotropy and the texel type. |
+| 10 and 11 | `TABLE_WRAP_T` and `TABLE_MIN_FILTER`: `wrap_t` and `min_filter`. |
+| 12 | `TABLE_FLIP_Y`: one if `v` counts up from the bottom row, zero if not. |
+| 13 | `TABLE_MAPPING`: the mapping's value. A cube's panorama row holds the cube's mapping. |
+| 14 to 19 | From `TABLE_PLACEMENT`: the six numbers of `Texture.placement`, as their `Float32` bits. |
+| 20 | The channel: `UV_CHANNEL_0` or `UV_CHANNEL_1`. |
+
+The kernel samples a row as the host samples the texture. It reads a named level through `level_filter`, a fractional one through `plan_levels`, and a row through `row_coordinate`. `wrap_index` wraps each axis by its own mode. See [Textures](Textures#filter).
+
+A cube texture takes `CUBE_ROWS` rows, eight at present: its six faces, its PMREM and its panorama. A cube without a PMREM or a panorama has one white byte texel there. The kernel reads the panorama row's mapping. An equirectangular one means the cube samples its panorama at `equirect_uv`, and a refraction one means a basic, lambert or phong surface refracts.
+
+`_placement` reads a row back as a `UvPlacement`. The kernel places each map's pair with `UvPlacement.place`, the function the host calls. So both backends sample each map at the same coordinate. The table is the cheapest exact layout. It adds seven numbers per texture, where a matrix per map per triangle adds 132 per triangle.
+
+The kernel also adds the [geometric roughness](Materials#geometric-roughness) with `geometry_roughness`, the host's function. It interpolates the normal at the pixel one to the right and at the pixel one up, as the host does. `LIGHTS_UP` and `LIGHTS_BACK` turn the change into view space.
 
 ## Post-processing on the GPU
 
@@ -109,17 +151,19 @@ These passes run as kernels:
 - Copy, blur, bloom, film, dot screen, sepia, vignette, luminosity, afterimage and output.
 - FXAA, glitch, halftone, clear, texture and LUT.
 - Bokeh. The host draws the depth, and the device blurs the light.
+- The fifteen shader effects, the cube texture, the save and the shader pass. A shader pass whose program reads a texture in the assets uses the fallback, because the device holds no textures.
+- God rays. The host draws the depth, and the device makes the mask, walks the rays and adds them.
 
 These passes use the fallback. The composer reads the frame back, runs `EffectComposer.run_step` on the host, and puts the frame back:
 
-- Render, SSAA, TAA, SSAO, SAO, SSR, outline and mask. Each draws the scene. The GPU rasterizer resolves to bytes, and a pass needs the light.
+- Render, SSAA, TAA, SSAO, SAO, SSR, outline, mask, pixelated, GTAO and transition. Each draws the scene. The GPU rasterizer resolves to bytes, and a pass needs the light.
 - SMAA. Its three stages walk rows and columns of edges, and the port keeps them on the host.
 
 A mask works on the device. Before each pass inside a mask, a kernel copies the frame aside. After the pass, a kernel puts back each pixel that `inside_mask` refuses.
 
 ### Shared arithmetic
 
-Each kernel calls the per-pixel function that the host pass calls. Examples are `copy_pixel`, `blur_pixel`, `bloom_glow`, `fxaa_pixel`, `glitch_pixel`, `halftone_pixel` and `lut_pixel`. A pass that reads its neighbors reads a `LightView`. The host builds one over a list, and a kernel builds one over a device buffer. Both read through the same `tap` and `sample`.
+Each kernel calls the per-pixel function that the host pass calls. Examples are `copy_pixel`, `blur_pixel`, `bloom_glow`, `fxaa_pixel`, `glitch_pixel`, `halftone_pixel`, `lut_pixel`, `effect_pixel`, `god_rays_generate_pixel` and `screen_pixel`. A pass that reads its neighbors reads a `LightView`. The host builds one over a list, and a kernel builds one over a device buffer. Both read through the same `tap` and `sample`.
 
 The LUT kernel reads a `DecodedVolume` through `filter_volume`, the function `Data3DTexture.sample` calls. The host decodes the table and uploads it for each LUT pass.
 

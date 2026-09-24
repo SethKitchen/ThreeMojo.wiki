@@ -32,6 +32,8 @@ A document has four parts. The writer writes them, and the reader reads them, as
 | `geometries`, `materials`, `textures`, `images`, `skeletons` | The libraries. Each entry has a `uuid`. Each thing is written one time, also when two meshes use it. |
 | `object` | The root object. The writer writes a `Scene`. Its children are the root nodes of the scene. |
 
+A mesh that wears a list of materials writes `material` as a list of uuids, as three.js's `toJSON` does. The reader reads the list back. See [Several materials](Meshes-and-assets#several-materials).
+
 three.js gives each thing a random uuid. The writer makes each uuid from the kind of the thing and its position. Thus the same scene always gives the same text. Node `k` has the uuid `object_uuid(2, k)`.
 
 `ObjectModel` tells you what the reader made:
@@ -66,11 +68,17 @@ A `Scene` root is not a node. Its `fog` becomes the fog of the scene. A number i
 
 A `Mesh` and a `SkinnedMesh` carry their `morphTargetInfluences`, one number for each morph target of the geometry. The reader reads eight at most, because a mesh here holds eight.
 
-A light's `target` names an object by its uuid. When no object has that uuid, the target is the origin. This is the default target of three.js. A light's `shadow` gives `bias`, `normalBias`, `radius`, `mapSize` and the planes of its camera. A directional light's shadow camera must be square about its axis, because `LightShadow` holds one `extent`.
+A light's `target` names an object by its uuid. When no object has that uuid, the target is the origin. This is the default target of three.js. A light's `shadow` gives `intensity`, `bias`, `normalBias`, `radius`, `mapSize` and the planes of its camera. A directional light's shadow camera gives `left`, `right`, `top` and `bottom`.
+
+The writer writes a shadow's `intensity` only when it is not one, as three.js's `LightShadow.toJSON` does. Neither three.js nor this port writes `autoUpdate`, `needsUpdate` or a light's `power`, which follows from its intensity.
 
 The writer makes the same objects. A node that carries one thing becomes that thing. A node that carries more than one thing becomes an `Object3D`, with one child object for each thing at the identity. A light or a camera on other layers than its node is also a child object. A light with no node, as an ambient light usually is, is a child of the scene. The reader then gives that light a node of its own.
 
 A camera is not a scene node in this port. Put the cameras in an `ObjectCameras`, and attach each one to a node first. The writer refuses a camera that rides no node.
+
+A perspective camera carries `zoom`, `focus`, `filmGauge`, `filmOffset` and `view`. An orthographic camera carries `zoom` and `view`. The reader and the writer read and write them as three.js's `ObjectLoader` and `toJSON` do. The film numbers are millimeters, three.js's convention, and `focus` is meters.
+
+A `view` holds `enabled`, `fullWidth`, `fullHeight`, `offsetX`, `offsetY`, `width` and `height`. A key that a `view` leaves out takes the first value of three.js's `setViewOffset`, and `enabled` is then false. A `view` of `null` is no view. See [Cameras](Cameras#view-offset).
 
 A node that carries nothing and is a bone of a skeleton becomes a `Bone`.
 
@@ -84,7 +92,7 @@ An LOD, a skinned mesh and a batched mesh have more parts than a mesh. The write
 | `SkinnedMesh` | `bindMode` (`attached` or `detached`), `bindMatrix` and `skeleton`. The `skeleton` names an entry of the `skeletons` library. |
 | `BatchedMesh` | One joined `geometry`, `geometryInfo`, `instanceInfo`, `perObjectFrustumCulled` and three data textures. |
 
-A skeleton entry has the uuids of its `bones` and their `boneInverses`. The bones are objects in the same document. The reader binds each skinned mesh after it reads all the objects, because a bone can come after its mesh.
+A skeleton entry has the uuids of its `bones` and their `boneInverses`. The bones are objects in the same document. The reader reads one inverse for each bone and ignores the rest, as three.js's `Skeleton.fromJSON` does. The reader binds each skinned mesh after it reads all the objects, because a bone can come after its mesh.
 
 A skeleton entry can leave out `boneInverses`, or give an empty list. Then the reader calculates each inverse from the world matrix of its bone, as three.js's `Skeleton.calculateInverses` does. Thus the mesh is bound in the pose that the document gives.
 
@@ -151,12 +159,15 @@ These fields use three.js's keys and three.js's defaults:
 | Stretch | `anisotropy`, `anisotropyRotation` in radians, `anisotropyMap` |
 | Depth and stencil | `depthFunc`, `depthTest`, `depthWrite`, `colorWrite`, `stencilWrite`, `stencilWriteMask`, `stencilFunc`, `stencilRef`, `stencilFuncMask`, `stencilFail`, `stencilZFail`, `stencilZPass` |
 | Polygon offset | `polygonOffset`, `polygonOffsetFactor`, `polygonOffsetUnits` |
-| Environment | `envMap`, the uuid of a cube texture. See [Cube textures](#cube-textures). |
+| Flags | `visible`, `shadowSide`, `dithering`, `toneMapped`, `alphaHash`, `alphaToCoverage`, `premultipliedAlpha`, `blendColor`, `blendAlpha`. See [Renderer hooks and material flags](Renderer-hooks-and-material-flags#scene-json). |
+| Environment | `envMap`, the uuid of a cube texture or a panorama, and `envMapRotation`. See [Cube textures](#cube-textures). |
+| Refraction | `refractionRatio` on a basic, lambert or phong material |
+| Normal map | `normalMapType`, beside `normalMap` |
 | Clipping | `clippingPlanes`, `clipIntersection`, `clipShadows` |
 | Distance | `referencePosition`, `nearDistance` and `farDistance` on a `MeshDistanceMaterial` |
 | Wide line | `dashOffset` |
 
-Each clipping plane is an object with a `normal` of three numbers and a `constant`. This is the shape that `JSON.stringify` gives a three.js `Plane`. three.js's `Material.toJSON` does not write the clipping, distance and `dashOffset` keys, and its loader ignores them. This port writes them, so that a scene that it reads back renders the same.
+Each clipping plane is an object with a `normal` of three numbers and a `constant`. This is the shape that `JSON.stringify` gives a three.js `Plane`. three.js's `Material.toJSON` does not write the clipping, distance and `dashOffset` keys, and its `MaterialLoader` ignores them. This port writes them, so that a scene that it reads back renders the same. Each key is the name of the three.js property: `Material.clippingPlanes`, `clipIntersection` and `clipShadows`, `MeshDistanceMaterial.referencePosition`, `nearDistance` and `farDistance`, and `LineMaterial.dashOffset`. three.js's `ShaderMaterial.toJSON` writes a `LineMaterial`'s `dashOffset` in its `uniforms`, but this port does not write wide lines.
 
 The writer writes a map intensity, a displacement scale and a displacement bias only with their map, as `Material.toJSON` does. The reader reads them only with their map. The writer writes `normalScale` and `clearcoatNormalScale` only with their map too, but the reader always reads them. The writer does not write an infinite `attenuationDistance`, because that is the default. The stencil functions and operations use three.js's numbers: `stencilFunc` 519 is `ALWAYS_STENCIL_FUNC`, and `stencilFail` 7680 is `KEEP_STENCIL_OP`.
 
@@ -164,9 +175,11 @@ three.js's `blending` is a number. `NormalBlending`, the default, follows `trans
 
 ## Textures
 
-The writer writes each texture with its wrap, its filters, its transform, its color space, its `channel` and an image. The image is a PNG `data:` URL of the full-size level. A texture here runs up from its bottom row, as a three.js texture with `flipY` does. Thus `flipY` is true.
+The writer writes each texture with its two wraps, its two filters, its `flipY` and its `mapping`. It also writes its transform, its color space, its `channel` and an image. The image is a PNG `data:` URL of the full-size level, with its rows as they are stored.
 
-The reader decodes a PNG, a JPEG or a TGA image from a `data:` URL or from a file beside the document. When `flipY` is false, the reader turns the image upside down. `colorSpace` `srgb` is `SRGB`. `srgb-linear` and the empty `NoColorSpace` are `LINEAR`. The minification filter tells whether the texture has a mip chain. The magnification filter gives `NEAREST` or `BILINEAR`.
+The reader decodes a PNG, a JPEG or a TGA image from a `data:` URL or from a file beside the document. `wrap` gives `wrap_s` and `wrap_t`. `magFilter` and `minFilter` give the two filters, and a mipmap `minFilter` with `generateMipmaps` builds the chain. `flipY` gives `flip_y`, and the rows stay as the file has them. `mapping` is `UVMapping` or an equirectangular one on a flat texture.
+
+`colorSpace` `srgb` is `SRGB`. `srgb-linear` and the empty `NoColorSpace` are `LINEAR`.
 
 A `channel` of 1 reads the second set of texture coordinates, `uv1`.
 
@@ -178,7 +191,9 @@ A cube texture is a texture entry whose image has six URLs. This is how three.js
 
 three.js keeps the six images of a cube in its own layout. The px image is the view along -x, and the nx image is the view along +x. Thus the writer swaps these two faces, and the reader reads the images `SEEN_FROM_OUTSIDE`. See [Textures](Textures). A `flipY` of true turns each image upside down.
 
-A cube texture is one of these:
+A cube texture can have `CubeRefractionMapping` (302) too. A flat texture with an equirectangular mapping (303 or 304) can take the place of a cube. The reader makes it a cube that reads the panorama directly, with `cube_of_panorama`, and the writer writes such a cube as the panorama.
+
+A cube texture or a panorama is one of these:
 
 | Key | Meaning |
 |---|---|
@@ -188,7 +203,9 @@ A cube texture is one of these:
 
 three.js reads the scene's `environment` only on a standard or physical material without an `envMap`. The reader does the same. A standard or physical material without an `envMap` gets `SCENE_ENVIRONMENT`. Every other class without an `envMap` reflects nothing. A basic, lambert or phong material that reflects the environment here gets the uuid of that cube in its `envMap`.
 
-three.js's renderer prefilters the environment, and each cube that a standard or physical material reflects. Thus the reader builds the PMREM of each of these cubes with `pmrem_from_cube`. The writer does not write the PMREM, because three.js has no key for it. For the same reason, the writer refuses a cube that these surfaces reflect without its PMREM.
+three.js's renderer prefilters the environment, each cube that a standard or physical material reflects, and a blurred background. Thus the reader builds the PMREM of each of these with `pmrem_from_cube`. A blurred panorama background becomes a cube background, to hold its PMREM.
+
+The scene's `backgroundBlurriness`, `backgroundIntensity`, `backgroundRotation`, `environmentIntensity` and `environmentRotation` are read and written as `Scene.toJSON` writes them. The writer writes the blurriness and the two intensities only when they are not the default, and the two rotations always. The writer does not write the PMREM, because three.js has no key for it. For the same reason, the writer refuses a cube that these surfaces reflect without its PMREM.
 
 ## Differences from three.js
 
@@ -200,7 +217,7 @@ three.js's renderer prefilters the environment, and each cube that a standard or
 - The writer writes `transparent` false on a `SpriteMaterial`. three.js leaves it out, and then its loader reads a transparent sprite.
 - The writer writes a sprite's `center` when it is not the middle. three.js does not write it, and ignores it.
 - An LOD level must be a child `Mesh` at the identity, because an `Lod` draws its levels at its own node.
-- A skeleton with a `boneInverses` list of the wrong length is refused. three.js replaces it with identity matrices.
+- A skeleton can leave out `boneInverses`, or give an empty list. Then the reader calculates the inverses. three.js's `Skeleton.fromJSON` reads one entry for each bone and fails without them.
 - The writer writes a material's clipping planes, a distance material's range and a `dashOffset`. three.js does not write them.
 - The writer refuses a standard or physical material that reflects nothing in a scene with an environment. three.js would reflect the environment on it.
 - A face of a cube texture is always clamped. The reader does not read the `wrap` of a cube texture.
@@ -213,21 +230,23 @@ The writer does not write these things, and the reader refuses them:
 - Wide lines (`LineSegments2`), which are a three.js addon that `ObjectLoader` does not read. The writer ignores them.
 - `CustomBlending`, and a line width in world units.
 - A batched mesh with geometries that do not have the same attributes and index, or that have morph targets.
-- A mesh with more than one material, and an attribute or an interleaved buffer that is not a `Float32Array`.
-- A texture with two different wraps, a mapping that is not `UVMapping`, or a `channel` that is not 0 or 1.
-- A cube texture that does not have six images, or a mapping that is not `CubeReflectionMapping`. A cube texture with float faces.
+- An object other than a mesh with more than one material, and a mesh with an empty material list.
+- An attribute or an interleaved buffer that is not a `Float32Array`.
+- A flat texture with a mapping that is not `UVMapping` or equirectangular, or a `channel` that is not 0 or 1. A float texture.
+- A cube texture that does not have six images, or a mapping that is not a cube mapping. A cube texture with float faces.
+- An `envMap`, an `environment` or a blurred background that names a flat texture without an equirectangular mapping.
 - More than eight clipping planes on a material, or more than eight morph influences on a mesh.
-- A depth function, a stencil function or a stencil operation that is not one of three.js's.
-- A perspective camera with `zoom`, `filmOffset` or `view`, and an orthographic camera with `view`.
+- A depth function, a stencil function or a stencil operation that is not one of three.js's. A `shadowSide` that is not a side, or a `blendAlpha` outside zero to one.
+- A clip with a track that the reader cannot bind. See [Animation](Animation#scene-json).
 
 The writer does not write these things, and the reader ignores them:
 
-- A background's `backgroundBlurriness`, `backgroundIntensity` and `backgroundRotation`, and the scene's `environmentIntensity` and `environmentRotation`.
 - An `envMap` on a class that does not reflect, for example a `MeshToonMaterial` or a `LineBasicMaterial`.
-- `animations`, `shapes`, `skeletons`, `up` and `userData`.
+- `shapes`, `skeletons`, `up` and `userData`.
 - The material keys that have no field here.
 - An LOD's `autoUpdate`, and a batched mesh's sorting, reserved ranges and bounds.
-- A camera's `focus` and `filmGauge`, and a texture's `format`, `type` and `premultiplyAlpha`.
+- An instanced mesh's `morphTexture` and `morphTargetInfluences`. An `InstancedMesh` here wears no morph targets. See [Meshes and assets](Meshes-and-assets#instance-colors).
+- A texture's `format`, `type` and `premultiplyAlpha`.
 
 ## Errors
 
@@ -240,7 +259,7 @@ The writer raises for:
 - A line, points or sprite material that is not `BASIC`, or a line width in world units.
 - A line mode or a bind mode that is not one of its values.
 - A batched mesh with geometries that it cannot join.
-- A perspective camera with a view shift.
+- A perspective camera with a view shift, or with a zoom, film, focus or view that its `validate` refuses. An orthographic camera with a view that is not one.
 - A cube texture with float faces, or with faces that do not have the same filter, color space and mip chain.
 - A cube without its PMREM that the environment or a standard or physical material reflects.
 - A standard or physical material that reflects nothing in a scene with an environment.
@@ -249,13 +268,16 @@ The reader raises for a document that is not JSON, for each refusal in [Not port
 
 - A uuid that is named two times, or that names nothing.
 - An object, geometry, material or fog type that has no counterpart here.
-- A shadow map that is not square, or a shadow camera that is not square about its axis.
+- A shadow map that is not square.
+- A shadow camera whose right edge is not beyond its left edge, or whose top is not above its bottom.
+- A shadow that `LightShadow.validate` refuses, when the light does not cast too.
 - An LOD level that is not a child `Mesh` at the identity without children.
 - A bone uuid that no object has.
-- A skeleton with a `boneInverses` list that is not empty and not one entry for each bone.
+- A skeleton with a `boneInverses` list that is not empty and has fewer entries than bones. three.js's `Skeleton.fromJSON` fails on it too.
 - An `envMap` or an `environment` that names a texture that is not a cube.
 - A `geometryInfo` or an instance that names data that is not there.
 - Each value that the builders refuse, for example a negative intensity.
+- A camera's `view` that is not an object or `null`, or a zoom, film, focus or view that the camera's checks refuse.
 
 ## Example
 

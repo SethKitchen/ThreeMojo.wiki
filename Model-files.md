@@ -31,8 +31,11 @@ var shape = assets.geometries.add(model.objects[0].take_geometry())
 | Field | Meaning |
 |---|---|
 | `name` | From `o` or `g`. Empty when the file has neither. Faces read before the first `o` or `g` belong to it, as three.js has it. |
-| `material` | The name from `usemtl`. Empty before one. See [Material libraries](#material-libraries). |
-| `geometry` | A non-indexed `BufferGeometry` with `position`, and with `normal` and `uv` when the faces name them. |
+| `material` | The first name in `materials`. |
+| `materials` | The names from `usemtl`, one for each run of faces. It holds one entry, which is empty when no `usemtl` comes before the faces. See [Material libraries](#material-libraries). |
+| `geometry` | A non-indexed `BufferGeometry` with `position`, and with `normal` and `uv` when the faces name them. It has one group for each run when `materials` has more than one entry. Group `i` wears entry `i`. |
+
+`is_multi_material()` is true when the object uses more than one material.
 
 `take_geometry()` swaps the geometry out for an empty one, so it can go into a store. A `BufferGeometry` moves and does not copy.
 
@@ -45,7 +48,7 @@ var shape = assets.geometries.add(model.objects[0].take_geometry())
 | `vn x y z` | A normal. |
 | `f a b c ...` | A face of three or more corners, cut into a fan of triangles. A polygon must be convex. Each corner is `v`, `v/vt`, `v//vn` or `v/vt/vn`. |
 | `o name`, `g name` | A new object. One with no faces is dropped. |
-| `usemtl name` | A new object under that material, with the same name. |
+| `usemtl name` | A new run of faces under that material, in the same object. A run with no faces is dropped. The first `usemtl` also takes the faces before it, as in three.js. |
 | `mtllib name` | A material library. The rest of the line is one file name. |
 | `#` | A comment, to the end of the line. |
 
@@ -78,17 +81,18 @@ The parser raises, naming the line, for:
 var assets = Assets()
 var read = read_obj_with_materials("assets/cube.obj", assets)
 var shape = assets.geometries.add(read.model.objects[0].take_geometry())
-scene.add_mesh(Mesh(shape, read.materials[0], node))
+scene.add_mesh(obj_mesh(read.materials[0], shape, node))
 ```
 
 | Function | Meaning |
 |---|---|
 | `read_mtl(path, assets) -> MtlLibrary` | Read a file. Texture file names are relative to its directory. |
 | `parse_mtl(text, directory, assets) -> MtlLibrary` | Read the text of one. `directory` ends in `/`, or is empty. |
-| `set_materials(model, library, assets) -> List[MaterialId]` | One `MaterialId` for each object of an `ObjModel`, in its order. |
+| `set_materials(model, library, assets) -> List[List[MaterialId]]` | One list for each object of an `ObjModel`, in its order, with one `MaterialId` for each entry of the object's `materials`. |
+| `obj_mesh(materials, geometry, node) -> Mesh` | The mesh three.js builds for an object: one material, or a list when there are more. |
 | `read_obj_with_materials(path, assets) -> ObjWithMaterials` | Read an OBJ file and each library its `mtllib` lines name. |
 
-`ObjWithMaterials` has `model`, the `ObjModel`, `library`, the combined `MtlLibrary`, and `materials`, one `MaterialId` for each object. The loader reads each library relative to the OBJ file. A material in a later library replaces a material of the same name in an earlier one.
+`ObjWithMaterials` has `model`, the `ObjModel`, `library`, the combined `MtlLibrary`, and `materials`, one list of `MaterialId`s for each object. The loader reads each library relative to the OBJ file. A material in a later library replaces a material of the same name in an earlier one.
 
 ### MtlLibrary
 
@@ -149,7 +153,6 @@ A texture repeats by default, as in three.js. The loader decodes PNG, JPEG and T
 - `disp`, the displacement map, is skipped. No material moves its vertices.
 - The options of `MTLLoader` are not ported: `side`, `wrap`, `normalizeRGB`, `ignoreZeroRGBs` and `invertTrProperty`.
 - An unknown texture option is refused. three.js reads it as part of the file name, and then cannot load the file.
-- A fragment samples all maps at one coordinate. Thus the renderer refuses a material whose maps have different `-s` or `-o` values. three.js lets each map have its own transform.
 - A color above one is refused. `Color` holds eight bits for each channel.
 
 ### Errors
@@ -195,7 +198,9 @@ A file exactly as long as its face count says is binary. Otherwise, a file with 
 | Field | Meaning |
 |---|---|
 | `geometry` | A non-indexed `BufferGeometry`. It has `position` and `normal`, and `color` when the binary header has `COLOR=`. Each corner gets the normal of its face. |
-| `solids` | One `StlSolid` for each solid, in file order: `name`, `start` and `count`. `start` and `count` count corners. A binary file has one solid with no name. These are the groups of three.js. |
+| `solids` | One `StlSolid` for each solid, in file order: `name`, `start` and `count`. `start` and `count` count corners. A binary file has one solid with no name. |
+
+An ASCII file's geometry has one group for each solid. Solid `i` wears material `i`, as three.js's `parseASCII` adds them. A binary file's geometry has no group.
 | `alpha` | The alpha of `COLOR=`, from zero to one. It is one when the file has no header color. |
 
 `has_colors()` is true when the geometry has a `color` attribute. `take_geometry()` swaps the geometry out for an empty one.
@@ -278,7 +283,7 @@ The loader raises, and names the element and the row, for:
 
 ## glTF
 
-`loaders/gltf.mojo`. `read_gltf(path, scene, assets)` reads a glTF 2.0 file into the scene and the assets it is handed. It reads meshes, materials, textures, nodes, skins, morph targets, animations, cameras, sparse accessors and twelve [extensions](#gltf-extensions). three.js: `GLTFLoader`.
+`loaders/gltf.mojo`. `read_gltf(path, scene, assets)` reads a glTF 2.0 file into the scene and the assets it is handed. It reads meshes, points, lines, materials, textures, nodes, skins, morph targets, animations, cameras, sparse accessors and eighteen [extensions](#gltf-extensions). three.js: `GLTFLoader`.
 
 ```mojo
 var model = read_gltf("assets/gltf/box.glb", scene, assets)
@@ -310,6 +315,8 @@ The model says what went where, by the file's own indices.
 | `first_mesh`, `mesh_count` | Where the meshes this file added begin in `scene.meshes`, and how many. |
 | `first_skinned_mesh`, `skinned_mesh_count` | Where the skinned meshes this file added begin in `scene.skinned_meshes`, and how many. |
 | `first_instanced_mesh`, `instanced_mesh_count` | Where the instanced meshes this file added begin in `scene.instanced_meshes`, and how many. |
+| `first_line`, `line_count` | Where the lines this file added begin in `scene.lines`, and how many. |
+| `first_points`, `points_count` | Where the points this file added begin in `scene.points`, and how many. |
 | `first_light`, `light_count` | Where the lights this file added begin in `scene.lights`, and how many. |
 | `cameras` | One `GltfCamera` per node that carries a camera and that the loaded scene reaches. |
 | `animations` | One `AnimationClip` per animation that drives something the loaded scene reaches, in file order. |
@@ -319,6 +326,7 @@ The model says what went where, by the file's own indices.
 | glTF | ThreeMojo |
 |---|---|
 | A primitive of triangles | A `BufferGeometry` with `position`, and `normal`, `uv`, `uv1` and `color` when present, indexed when it is. `TEXCOORD_1` becomes `uv1`. |
+| A primitive of points or lines | A `Points` or a `Line`. See [Points and lines](#points-and-lines). |
 | A material | A `STANDARD` material, or a `BASIC` or `PHYSICAL` one when an [extension](#gltf-extensions) asks. It reads base color and alpha, base color texture, metallic and roughness factors, the metallic-roughness texture as both `roughness_map` and `metalness_map`, normal texture and scale, the [occlusion texture](#occlusion), emissive factor and texture, `doubleSided`. `BLEND` sets `transparent`. `MASK` sets `alpha_test` to `alphaCutoff`. |
 | A texture | A `Texture` at its sampler's wrap and filters. A base color or emissive map is read as sRGB. A metallic-roughness, normal or occlusion map is read as linear, with its alpha ignored. One glTF texture read both ways is two textures. |
 | A node | An `Object3D` at its translation, rotation and scale, or at its matrix decomposed, with the node's `name`. Each primitive of its mesh is a `Mesh`. |
@@ -329,13 +337,33 @@ The model says what went where, by the file's own indices.
 
 A primitive without a material draws with one default `standard_material`. A primitive with `COLOR_0` draws with a copy of its material that has `vertex_colors` on, one copy per material. An accessor without a buffer view reads as zeros. A normalized integer accessor divides by its largest value, as the specification has it.
 
-glTF's texture coordinates run down from an image's top left. This renderer's `v` runs up from the bottom. Each glTF texture is given a `repeat` of `(1, -1)` and an `offset` of `(0, 1)`, which flips `v`, as three.js sets `flipY = false`. The geometry's coordinates are kept as the file has them.
+glTF's texture coordinates run down from an image's top left. Each glTF texture has `flip_y` off, as three.js sets `flipY = false`. So `v` reads down from the first row, and the geometry's coordinates and any `KHR_texture_transform` are kept as the file has them. The writer writes a texture with `flip_y` upside down, as three.js's `GLTFExporter` writes a `flipY` texture, and one without it as it is.
+
+A texture takes its sampler's `wrapS`, `wrapT`, `magFilter` and `minFilter`, as three.js's `GLTFLoader` reads them. A mipmap `minFilter` builds the chain. The reader refuses a mipmap `magFilter` and a filter that is none of glTF's six. The writer writes the four, and writes a mipmap `minFilter` on a texture without a chain as the filter it reads inside a level.
+
+### Points and lines
+
+A primitive of points or lines draws as three.js's `GLTFLoader.loadMesh` draws it.
+
+| `mode` | ThreeMojo |
+|---|---|
+| `POINTS`, 0 | `Points`. |
+| `LINES`, 1 | `Line` with `SEGMENTS`. |
+| `LINE_LOOP`, 2 | `Line` with `LOOP`. |
+| `LINE_STRIP`, 3 | `Line` with `STRIP`. |
+| `TRIANGLES`, 4 | `Mesh`. This is the default. |
+
+A point or a line gets a `BASIC` material of its own, as three.js makes a `PointsMaterial` or a `LineBasicMaterial`. It takes the color, the opacity and the transparency of the file's material. It has `vertex_colors` on when the primitive has `COLOR_0`. Points also take the base color texture and the alpha test, at a size of one pixel that does not shrink with distance. A line takes no texture, because a line here has none.
+
+An index here holds triangles. Thus the loader copies the vertices of an indexed point or line primitive out in index order, as three.js's `toNonIndexed` does. The morph targets are copied with them.
+
+A point or a line on a skinned node or an instanced node is refused. A skinned or instanced line is not ported.
 
 ### Occlusion
 
 A material's `occlusionTexture` becomes its `ao_map`. Its `strength` becomes `ao_map_intensity`, or one when it is not there. This is what three.js reads into `aoMap` and `aoMapIntensity`. The red channel of the map dims the indirect light. See [Materials](Materials).
 
-The occlusion texture is the one map that can read the second set of texture coordinates. A `texCoord` of one gives a copy of the texture the channel `UV_CHANNEL_1`. The renderer then samples it at the geometry's `uv1`. A `texCoord` in the map's `KHR_texture_transform` replaces the map's own, as for every map.
+Every map can read the second set of texture coordinates, the occlusion texture among them. A `texCoord` of one gives a copy of the texture the channel `UV_CHANNEL_1`. The renderer then samples it at the geometry's `uv1`. A `texCoord` in the map's `KHR_texture_transform` replaces the map's own.
 
 An unlit material reads no occlusion, as in three.js.
 
@@ -350,9 +378,10 @@ The loader reads a skin into a `Skeleton`, a morph target into the geometry, and
 | A skin | A `Skeleton` with one `Bone` per joint. The inverse bind matrices come from `inverseBindMatrices`, or are the identity. The mesh is bound at the identity, in `ATTACHED` mode. |
 | A primitive's `targets` | Morph targets of the geometry, with `morph_relative` set, because glTF holds offsets. `POSITION` and `NORMAL` are read. |
 | `weights` | The morph influences of each mesh. A node's `weights` replace its mesh's `weights`. |
+| `extras.targetNames` | The geometry's `morph_names`, one per target, as three.js reads them into `morphTargetDictionary`. `extras` of another form names nothing. |
 | An animation | An `AnimationClip`, named by the file or `animation_` and its index. |
 | A `translation`, `rotation` or `scale` channel | A `POSITION`, `QUATERNION` or `SCALE` track on the node. |
-| A `weights` channel | One `MORPH_INFLUENCE` track for each mesh on the node and each morph target. |
+| A `weights` channel | One morph influence track for each morph target of each mesh, plain or skinned, on the node and below it. |
 | `STEP`, `LINEAR` | The track's `STEP` or `LINEAR` interpolation. |
 | `CUBICSPLINE` | The track's `CUBIC_SPLINE` interpolation. Each key's in-tangent, value and out-tangent go to `in_tangents`, `values` and `out_tangents`. |
 
@@ -375,8 +404,6 @@ A perspective camera takes `yfov` in radians and `znear`. Without `aspectRatio`,
 ### Differences from three.js
 
 - A morph target without `POSITION` moves no position. three.js adds the base positions to it as offsets.
-- A `weights` channel drives the meshes on its own node. three.js also drives the meshes of the node's children.
-- A `weights` channel does not drive a skinned mesh. The mixer drives morph influences on `scene.meshes` only.
 - A channel on a node that the default scene does not reach is left out. An animation left with no track is left out.
 - A skin joint that the scene does not reach is refused. three.js puts a new bone in its place.
 - A morph target of colors is refused. three.js reads it.
@@ -386,7 +413,7 @@ A perspective camera takes `yfov` in radians and `znear`. Without `aspectRatio`,
 
 ### glTF extensions
 
-The loader reads fifteen extensions. They are the ones three.js's `GLTFLoader` reads that map onto a feature of this renderer. `is_supported_extension(name)` tells if the loader reads an extension.
+The loader reads eighteen extensions. They are the ones three.js's `GLTFLoader` reads that map onto a feature of this renderer. `is_supported_extension(name)` tells if the loader reads an extension.
 
 | Extension | ThreeMojo |
 |---|---|
@@ -405,6 +432,9 @@ The loader reads fifteen extensions. They are the ones three.js's `GLTFLoader` r
 | `KHR_lights_punctual` | A directional, point or spot `Light` on the node. See [Punctual lights](#punctual-lights). |
 | `KHR_mesh_quantization` | Nothing more. The loader reads every attribute at any component type, and a normalized one divides by its largest value. |
 | `EXT_mesh_gpu_instancing` | One `InstancedMesh` for each primitive of the node's mesh. See [Instancing](#instancing). |
+| `KHR_draco_mesh_compression` | The primitive's Draco data, decoded by `loaders/draco.mojo`. See [Draco primitives](#draco-primitives). |
+| `EXT_materials_bump` | A `PHYSICAL` material. `bumpTexture` sets `bump_map`, read as data, and `bumpFactor` sets `bump_scale`. See [Bump maps](#bump-maps). |
+| `KHR_texture_basisu` | The texture reads the KTX 2.0 image that the extension names, before its own `source`. See [KTX 2.0 textures](#ktx-20-textures). |
 
 A file that lists another extension in `extensionsRequired` is refused, as three.js refuses it. A file that lists an extension only in `extensionsUsed` is read without that extension.
 
@@ -412,7 +442,7 @@ A file that lists another extension in `extensionsRequired` is refused, as three
 
 The transform is applied first, then the flip of `v`. So the copy gets an `offset` of `(x, 1 - y)`, a `repeat` of `(x, -y)`, and the `rotation` as the file gives it. The glTF coordinates then go where three.js's matrix puts them. A transform that names only `texCoord` makes no copy.
 
-The transform's `texCoord` replaces the texture's own `texCoord`, as in three.js. It must be zero, or zero or one for the [occlusion texture](#occlusion).
+The transform's `texCoord` replaces the texture's own `texCoord`, as in three.js. It must be zero or one. Each map keeps its own transform and its own set, as in three.js.
 
 #### Punctual lights
 
@@ -428,10 +458,45 @@ The color is linear in the file and sRGB in the `Light`. The intensity is one wh
 
 Each instance matrix is `TRANSLATION`, `ROTATION` and `SCALE` composed. An attribute that is not there is the identity's part. `_COLOR_0` colors the instances, as three.js reads it into `instanceColor`. The loader counts every other attribute but does not read it, because it is for a custom shader. A node with an empty `attributes` object draws plain meshes, as in three.js.
 
+#### Draco primitives
+
+The loader decodes the buffer view that the extension names, as three.js's `DRACOLoader` decodes it. See [Draco](More-model-files#draco).
+
+- Each attribute that the extension names comes from the Draco data. The extension gives its Draco unique id.
+- The accessor gives the component type and `normalized`. A float accessor reads the values as floats. An integer accessor reads them at its type, then the loader divides a normalized one by its largest value, as for any accessor.
+- The Draco attribute gives the number of components of each element.
+- The triangles of a Draco mesh replace the accessor's `indices`. A Draco point cloud keeps them.
+- An attribute that the extension does not name comes from its accessor.
+
+The loader refuses an id that is not in the Draco data, and a value that does not fit its accessor's type. It also refuses a Draco float attribute that an integer accessor reads. Draco rounds that float. That file is not valid glTF.
+
+#### Bump maps
+
+`EXT_materials_bump` makes a `PHYSICAL` material, as three.js makes one. A material here holds a normal map or a bump map, not both. three.js draws the normal map of a material with both and ignores the bump map. Thus the loader drops the bump map of such a material. A `bumpFactor` without a `bumpTexture` draws nothing, and the loader keeps a `bump_scale` of one.
+
+#### KTX 2.0 textures
+
+`KHR_texture_basisu` names a KTX 2.0 image, which `render/ktx2.mojo` decodes. A texture with the extension reads that image, and the texture's own `source` is not needed. The loader reads the first level of the first face.
+
+| Image | Texture |
+|---|---|
+| UASTC, ETC1S or another format of bytes | A byte texture in the color space that the map needs: sRGB for a color map, linear for data. The loader builds the mip chain when the sampler reads one. |
+| UASTC HDR, or a half or float format | A float texture, linear, whatever the map needs. |
+
+The loader tells a KTX 2.0 image by its identifier, `is_ktx2(bytes)`. `ktx2_texture(bytes, sampling, space, alpha)` builds the texture.
+
+#### WebP images
+
+`EXT_texture_webp` is not read, because this port has no WebP decoder. A lossless WebP decoder is a bounded task, but most WebP textures in glTF files are lossy. A lossy decoder is a large task, and it is left for later.
+
+- A file that requires `EXT_texture_webp` is refused with a message that says so.
+- A texture that uses the extension and has a `source` reads that PNG or JPEG image, as three.js reads the fallback.
+- A texture with only a WebP image is refused.
+
 #### Not ported
 
 - `KHR_materials_variants`.
-- `KHR_draco_mesh_compression`, `EXT_meshopt_compression`, `KHR_texture_basisu`, `EXT_texture_webp` and `EXT_texture_avif`.
+- `EXT_meshopt_compression`, `EXT_texture_webp` and `EXT_texture_avif`.
 
 #### Differences from three.js
 
@@ -440,12 +505,13 @@ Each instance matrix is `TRANSLATION`, `ROTATION` and `SCALE` composed. An attri
 - A clear coat texture with a `clearcoatFactor` of zero is left out, with the normal texture's `scale`. three.js keeps them, but draws none.
 - An `iridescenceTexture` or `iridescenceThicknessTexture` with an `iridescenceFactor` of zero is left out. So is an `anisotropyTexture` with an `anisotropyStrength` of zero. three.js keeps them, but draws neither.
 - A `sheenColorFactor` outside zero to one is refused, as a `specularColorFactor` is.
-- A material whose maps have different transforms is refused. A fragment samples every map at one coordinate here. three.js keeps a transform for each map.
 - A skinned node with `EXT_mesh_gpu_instancing` is refused. An instanced skinned mesh is not ported. three.js drops the skin.
+- A KTX 2.0 byte image takes the color space that the map needs. three.js keeps the image's own color space for a data map.
+- A KTX 2.0 image builds its own mip chain from its first level. three.js uploads the chain that the file holds.
 
 ### Not read
 
-A primitive of points, lines or strips is refused. Only the first set of texture coordinates is read.
+A primitive of triangle strips or triangle fans is refused. three.js turns them into triangles. Only the first two sets of texture coordinates are read.
 
 ### Errors
 
@@ -454,7 +520,9 @@ The loader raises for:
 - A file it cannot read. A document that is not JSON or not glTF 2. A required extension that the loader does not read.
 - A buffer shorter than its length. A buffer view or accessor that runs past its buffer.
 - An unknown accessor type or component type. An attribute of the wrong width. Indices that are not unsigned integers.
-- An image that is not PNG, JPEG or TGA. A texture or material that names something the file does not have.
+- An image that is not PNG, JPEG, TGA or KTX 2.0. A texture or material that names something the file does not have. A texture with no image, or with only a WebP image.
+- A primitive mode that is not points, lines or triangles. A point or a line on a skinned or instanced node.
+- `targetNames` that do not hold one name per morph target.
 - An unknown wrap mode or alpha mode.
 - A node reached twice. A node matrix that flattens an axis.
 - A sparse accessor with indices that do not rise, that are not unsigned integers, or that name an element past the accessor.
@@ -465,13 +533,13 @@ The loader raises for:
 - An animation channel with an unknown path, or a sampler with an unknown interpolation. A sampler output that does not hold one value per key, or three for `CUBICSPLINE`.
 - A track or a clip that `KeyframeTrack` or `AnimationClip` refuses.
 - An `extensions` value, or an extension, that is not an object.
-- A texture transform on a second set of coordinates. Maps of one material with different transforms. A `specularColorFactor` outside zero to one.
+- A texture reference or a texture transform on a third set of coordinates or past it. A `specularColorFactor` outside zero to one.
 - A node that names a light the file does not have. A light of an unknown type, a `range` that is not above zero, or a spot light without `spot`. A light that `Light` refuses.
 - Instancing without an `attributes` object. Instancing attributes of different counts, or of the wrong width. A skinned node that is instanced.
 
 ## Collada
 
-`loaders/collada.mojo`. `read_collada(path, scene, assets)` reads a Collada `.dae` file into the scene and the assets it is handed. It reads the geometries, the materials and their textures, the node hierarchy, the cameras and the lights. three.js: `ColladaLoader`.
+`loaders/collada.mojo`. `read_collada(path, scene, assets)` reads a Collada `.dae` file into the scene and the assets it is handed. It reads the geometries, the materials and their textures, the node hierarchy, the cameras, the lights, the skins and the animations. three.js: `ColladaLoader`.
 
 ```mojo
 from loaders.collada import read_collada
@@ -503,6 +571,8 @@ The model tells what went where.
 | `textures` | One `TextureId` for each map that a material reads. |
 | `perspective_cameras`, `orthographic_cameras` | Each camera that an `<instance_camera>` places. Each camera rides its node. |
 | `first_mesh`, `mesh_count`, `first_line`, `line_count`, `first_light`, `light_count` | Where the meshes, lines and lights of the file start in the scene, and how many there are. |
+| `first_skinned_mesh`, `skinned_mesh_count` | Where the skinned meshes of the file start in `scene.skinned_meshes`, and how many there are. |
+| `animations` | One `AnimationClip` for each clip that makes a track. See [Skins and animations](#skins-and-animations). |
 
 `UpAxis` is a type: `X_UP`, `Y_UP` or `Z_UP`. A bare integer does not compile. `up_axis_rotation` refuses a value that is none of the three.
 
@@ -510,14 +580,18 @@ The model tells what went where.
 
 | Collada | ThreeMojo |
 |---|---|
-| `<triangles>`, `<polylist>`, `<polygons>` | A `BufferGeometry` with `position`, and `normal`, `uv` and `color` when the inputs give them. It is drawn as a `Mesh`. |
+| `<triangles>`, `<polylist>`, `<polygons>` | One `BufferGeometry` for each kind, with `position`, and `normal`, `uv` and `color` when the inputs give them. Each primitive of the kind is a group. It is drawn as a `Mesh`. |
 | `<lines>`, `<linestrips>` | A geometry of point pairs, drawn as a `Line` in `SEGMENTS` mode. |
 | `phong`, `blinn` | A `PHONG` material, three.js's `MeshPhongMaterial`. |
 | `lambert` | A `LAMBERT` material, three.js's `MeshLambertMaterial`. |
 | `constant` | A `BASIC` material, three.js's `MeshBasicMaterial`. |
 | `<node>` | An `Object3D`. Its `<matrix>`, `<translate>`, `<rotate>` and `<scale>` steps are multiplied in file order and decomposed. |
-| `<instance_geometry>` | A mesh or a line for each primitive, with the material that `<bind_material>` binds to its symbol. |
+| `<instance_geometry>` | A mesh for each kind of surface primitive and a line for each line primitive, with the materials that `<bind_material>` binds to their symbols. |
+
+Group `i` wears material `i` of the list of symbols that the primitives name. A primitive with no symbol adds a group and no material, as in three.js. A kind with more than one symbol is a mesh that wears a list. See [Several materials](Meshes-and-assets#several-materials). A skinned kind with more than one symbol is one `SkinnedMesh` for each group, because a skinned mesh here wears one material.
 | `<instance_node>` | The node from `<library_nodes>` or the visual scene, placed again. |
+| `<instance_controller>` of a `<skin>` | A `SkinnedMesh` for each primitive of the skin's geometry. See [Skins and animations](#skins-and-animations). |
+| `<animation>`, `<animation_clip>` | An `AnimationClip`. |
 | `<instance_camera>` | A `PerspectiveCamera` or an `OrthographicCamera` that rides the node. |
 | `<instance_light>` | A directional, point, spot or ambient light at the node. |
 | `<visual_scene>` | The root node. A `Z_UP` file turns it by -90 degrees about x. The root is scaled by `<unit meter>`. The vertices do not change, as in three.js. |
@@ -564,19 +638,48 @@ A light reads its `color`. A point or spot light reads `quadratic_attenuation`, 
 
 A node with no child nodes and one object becomes that object in three.js, at the transform of the node. A node with more objects becomes a group, and each object keeps its own transform. Only a directional or spot light shows the difference. When such a light is one object of several, three.js places it one unit up the y axis of the node. This loader does the same.
 
+### Skins and animations
+
+A skin controller makes a `SkinnedMesh`. The loader reads the controller after it places every node, so a bone can come after the mesh in the file. `loaders/collada.mojo` reads the skins, and `loaders/collada_animation.mojo` reads the animations. three.js: `buildSkin`, `buildSkeleton`, `buildAnimation` and `buildAnimationClip`.
+
+| Collada | ThreeMojo |
+|---|---|
+| `<bind_shape_matrix>` | The bind matrix of the mesh. The identity when the skin has none. |
+| `<joints>` `JOINT` | The bone order. Each name matches the `sid` of a `JOINT` node. |
+| `<joints>` `INV_BIND_MATRIX` | The inverse bind of each bone. |
+| `<vertex_weights>` | `skinIndex` and `skinWeight`. Each vertex keeps its four largest weights, largest first. The loader normalizes the weights. |
+| `<skeleton>` | The root of the bones. Each `JOINT` node under it is a bone. A `<skeleton>` can also name the visual scene. Then each `JOINT` node at the top of the scene is a root. |
+| A channel on a `<matrix>` step | A `POSITION`, a `QUATERNION` and a `SCALE` track on the node. |
+| `<animation_clip>` | A clip that plays the animations it names. Its length is `end - start`. When that is not above zero, the tracks give the length. |
+
+A bone that the controller does not name follows the named bones, with the identity as its inverse bind, as in three.js. A `JOINT` node with no child nodes and one object is not a bone, because three.js makes it that object.
+
+A channel target is `node-id/sid`. `sid(i)(j)` gives entry `i + 4j` of the matrix, row by row. `sid.member` and `sid` give all 16 entries.
+
+Each key is decomposed into a position, a rotation and a scale. When a key does not give an entry, the loader interpolates it from the keys around it. When no key gives an entry, the node's own matrix gives it. Every track is `LINEAR`.
+
+A file with animations and no clips gives one clip, `default`, of every animation. An `<animation>` that holds other animations is a folder, and its own channels are not read, as in three.js.
+
 ### Differences from three.js
 
-- Each primitive is its own geometry and its own `Mesh`. three.js makes one geometry for each kind of primitive, with groups and an array of materials. A mesh here draws one material.
+- Each line primitive is its own geometry and its own `Line`. three.js makes one geometry for each kind, with groups and an array of materials. A line here draws one material.
+- Two surface primitives of one kind that do not agree about an attribute are refused. three.js fills the attribute in part.
 - `<polygons>` is read. three.js does not read it.
 - A vertex color is decoded from sRGB in each of its three channels. three.js decodes the wrong three values of each color.
 - A texture coordinate keeps its first two values. three.js keeps all the values of the source.
 - A `<linestrips>` element gives point pairs, so each strip is drawn alone. three.js joins every strip into one line.
 - An image path must be relative. A path with `:` is refused.
 - A color channel outside zero to one is refused.
+- three.js adds a skin to the geometry, so each instance of the geometry is skinned. Here only the instances of the controller are skinned.
+- A bone inside an `<instance_node>` copy is not a bone. three.js reads it.
+- A channel on a node that the scene does not reach makes no track. A clip that makes no track is not a clip. three.js makes a clip of no length.
+- A controller joint that names no bone, and a joint index outside the joints, are refused. three.js reads a hole.
 
 ### Not read
 
-Controllers and skins, animations and animation clips, kinematics and physics are not read. `<instance_controller>` is skipped. `<lookat>` and `<skew>` steps are skipped. `<trifans>`, `<tristrips>` and polygons with holes are not read. A second set of texture coordinates is skipped. The specular map and the ambient map are skipped, because no material here has a specular map or a light map.
+Kinematics and physics are not read. A `<morph>` controller is refused, because three.js does not read one. A channel on a `<translate>`, `<rotate>` or `<scale>` step makes no track, as in three.js.
+
+`<lookat>` and `<skew>` steps are skipped. `<trifans>`, `<tristrips>` and polygons with holes are not read. A second set of texture coordinates is skipped. The specular map and the ambient map are skipped, because no material here has a specular map or a light map.
 
 ### Errors
 
@@ -593,10 +696,14 @@ The loader raises for:
 - A node that `<instance_node>` names and the file does not have. Nodes that instance each other more than `MAX_INSTANCE_DEPTH` deep.
 - A step with the wrong count of numbers. A transform that flattens an axis.
 - A camera or a light that its builder refuses, or a light with no technique.
+- An `<instance_controller>` that names no controller. A `<morph>` controller, or a controller with no `<skin>`.
+- A skin with no `<joints>` or `<vertex_weights>`, or an input that is missing or names no source. Joint names that are not a `Name_array`. A joint with no inverse bind matrix. A `<v>` that is too short. A joint or weight index outside its source. A position with no weights.
+- A `<skeleton>` that names no node and no visual scene. A joint that names no bone. A bone that the scene does not reach.
+- A clip that names no animation. A channel that names no sampler or node, a sampler that names no source, or a target with no `sid`. A matrix index outside the matrix. A key that flattens an axis.
 
 ## FBX
 
-`loaders/fbx.mojo` and `loaders/fbx_tree.mojo`. `read_fbx(path, scene, assets)` reads an FBX file into the scene and the assets it is handed. The file can be binary or ASCII. It reads the meshes, the materials and their textures, the model hierarchy, the cameras and the lights. three.js: `FBXLoader`.
+`loaders/fbx.mojo` and `loaders/fbx_tree.mojo`. `read_fbx(path, scene, assets)` reads an FBX file into the scene and the assets it is handed. The file can be binary or ASCII. It reads the meshes, the materials and their textures, the model hierarchy, the cameras, the lights, the skins, the blend shapes and the animation stacks. three.js: `FBXLoader`.
 
 ```mojo
 from loaders.fbx import read_fbx
@@ -626,6 +733,8 @@ print(model.mesh_count, len(model.materials))
 | `cameras` | Each `PerspectiveCamera`, riding its model. |
 | `unit` | The length of one unit of the file, a `Length`: `UnitScaleFactor` from `GlobalSettings`, in centimeters. Like three.js, the loader keeps it and does not apply it. |
 | `first_mesh`, `mesh_count`, `first_light`, `light_count` | Where the meshes and lights of the file start in the scene, and how many there are. |
+| `first_skinned_mesh`, `skinned_mesh_count` | Where the skinned meshes of the file start in `scene.skinned_meshes`, and how many there are. |
+| `animations` | One `AnimationClip` for each animation stack that makes a track. See [Skins, blend shapes and animation](#skins-blend-shapes-and-animation). |
 
 A name is sanitized as three.js's `PropertyBinding.sanitizeNodeName` does it. White space becomes `_`, and `[`, `]`, `.`, `:` and `/` are removed.
 
@@ -649,7 +758,7 @@ A binary file writes an object name as `Name\x00\x01Class`. three.js stops the s
 | FBX | ThreeMojo |
 |---|---|
 | `Model` | An `Object3D` under its parent model. |
-| `Geometry` of type `Mesh` | For each material index, a `BufferGeometry` with `position`, and `normal`, `uv` and `color` when the layer elements give them. |
+| `Geometry` of type `Mesh` | A `BufferGeometry` with `position`, and `normal`, `uv` and `color` when the layer elements give them. It has a group for each run of polygons of one material index, as three.js's `genGeometry` adds them. A layer mapped `AllSame` adds no group. |
 | `Material` | A `LAMBERT` material for the `lambert` shading model, and a `PHONG` material for any other, as in three.js. |
 | `Texture` and `Video` | A `Texture`. |
 | `NodeAttribute` of a `Camera` model | A `PerspectiveCamera`. |
@@ -675,7 +784,9 @@ The geometric translation, rotation and scale of the first model of a geometry m
 
 A reference of `Direct` reads the values directly. `IndexToDirect`, or the older `Index`, reads them through the indices. `FbxMapping` and `FbxReference` are types. `FbxLayer.start` refuses a value that is none of the named constants.
 
-A vertex color is decoded from sRGB. A material index below zero is zero, as in three.js. A mesh with no material draws with a gray `PHONG` material, `0xcccccc`. An index past the materials of a mesh draws with a white `PHONG` material. When the geometry has colors, each material of the mesh gets `vertex_colors`, as in three.js.
+A vertex color is decoded from sRGB. A material index below zero is zero, as in three.js. A mesh with no material draws with a gray `PHONG` material, `0xcccccc`. When the geometry has colors, each material of the mesh gets `vertex_colors`, as in three.js.
+
+A mesh with one material wears it on every polygon. A mesh with more is one `Mesh` that wears them as a list, in the order they connect. A group whose index is past the list draws nothing, as in three.js. A skinned mesh with more is one `SkinnedMesh` for each group, because a skinned mesh here wears one material. A geometry with no polygons gets no mesh. three.js adds a mesh of nothing.
 
 ### Materials
 
@@ -714,25 +825,52 @@ A camera reads `FieldOfView` in degrees, 45 by default, and `AspectWidth` over `
 
 A light reads `LightType`: 0 is a point light, 1 a directional light and 2 a spot light. Any other type is a point light with three.js's defaults. `Color` is sRGB. `Intensity` is divided by 100. `CastLightOnObject` of 0 sets the intensity to zero.
 
-`FarAttenuationEnd` is the distance, unless `EnableFarAttenuation` is 0. The decay is 1. A spot light reads `InnerAngle` in degrees, 60 by default. `OuterAngle` sets the penumbra to 1. `CastShadows` of 1 casts a shadow from a directional or spot light.
+`FarAttenuationEnd` is the distance, unless `EnableFarAttenuation` is 0. The decay is 1. A spot light reads `InnerAngle` in degrees, 60 by default. `OuterAngle` sets the penumbra to 1. `CastShadows` of 1 casts a shadow from any light, a point light too, as in three.js.
 
 A directional or spot light stands one unit up its own y axis before the model transform applies, as in three.js. It shines toward the world origin.
 
+### Skins, blend shapes and animation
+
+A `Skin` deformer on a geometry makes each mesh of the geometry a `SkinnedMesh`. `loaders/fbx.mojo` reads the skins and blend shapes, and `loaders/fbx_animation.mojo` reads the animation stacks. three.js: `parseDeformers`, `bindSkeleton` and `AnimationParser`.
+
+| FBX | ThreeMojo |
+|---|---|
+| `Cluster` of a `Skin` | A bone: the model that connects to the cluster. The inverse of `TransformLink` is its inverse bind. |
+| `Indexes`, `Weights` of a `Cluster` | `skinIndex` and `skinWeight`. A vertex with more than four weights keeps the four largest. The loader normalizes the weights. |
+| `BindPose` | The matrix of the mesh model is the bind matrix. Without one, the bind matrix is the identity. |
+| `BlendShapeChannel` of a `BlendShape` | A morph target of the geometry, as offsets, so `morph_relative` is set. |
+| `AnimationStack` | An `AnimationClip`, named after the stack. Its first `AnimationLayer` gives the tracks. |
+| `AnimationCurveNode` `T`, `S` | A `POSITION` or `SCALE` track on the model. |
+| `AnimationCurveNode` `R` | A `QUATERNION` track on the model. |
+| `AnimationCurveNode` `DeformPercent` | A morph influence track on each mesh of the model. The value is divided by 100. |
+
+A mesh here wears at most `MAX_MORPH_TARGETS` morph targets. The loader refuses a geometry with more blend shape channels, and the message gives the count. The influences start at zero, as in three.js, which does not read `DeformPercent`.
+
+A curve time is in FBX ticks, 46186158000 each second. A key comes at each time that any axis has a key. An axis with no key at that time keeps its last value, and the first value is the model's own.
+
+The angles of an `R` curve node are in degrees and turn in the `RotationOrder` of the model. The pre-rotation turns first, and the post-rotation is undone last, in `ZYX`, as `generateTransform` does. When an angle changes by 180 degrees or more between two keys, three.js adds keys between them by `slerp` and drops the second key. This loader does the same. Every track is `LINEAR`, as in three.js.
+
+The stacks come in the order that three.js meets them. A JavaScript object puts an id from 0 to 2^32 - 2 first, in numeric order. `js_key_order` gives that order.
+
 ### Differences from three.js
 
-- Each material index of a geometry is its own geometry and its own `Mesh`. three.js makes one geometry with groups.
 - A polygon of four or more corners is cut by ear clipping. three.js uses earcut, which picks other diagonals. A flat polygon gives the same surface.
 - The ASCII reader reads tokens, not lines and tabs. A file that three.js reads, this reader reads the same way.
 - three.js sets the penumbra of a spot light to the outer angle in radians, at least 1. This loader uses 1, because a penumbra above 1 is refused.
-- A point light that casts a shadow draws without one. This renderer has no shadow for a point light.
 - `ByVertex` and `Index` are read as `ByVertice` and `IndexToDirect`. three.js does not read them.
 - A texture with no image is `NO_TEXTURE`. three.js makes an empty texture.
 - A bump scale without a bump map is dropped, because `Material` refuses it.
 - An image path must be relative. A path with `:` is refused.
+- A track drives the model that its curve node connects to. three.js finds the model by its name, so two models of one name differ.
+- A morph track drives the target of its channel. three.js finds the target by the name of the channel.
+- three.js adds a slerp key at the time of the key before it, a second time. This loader drops a key whose time does not rise. The rotation is the same.
+- An `R` curve node without a curve for each axis makes no track. three.js makes a track of one number, which is not a rotation.
+- A stack that makes no track is not a clip. three.js makes a clip of no length.
+- A geometric translation moves the offsets of a blend shape, as in three.js.
 
 ### Not read
 
-Skin deformers, blend shapes and animation are not read. A skinned mesh draws without its skin, in the pose that its vertices are stored in. NURBS curves, `LookAtProperty`, orthographic cameras, a second set of texture coordinates, and the ambient occlusion, displacement, reflection and specular maps are skipped.
+Animation layers after the first of a stack are not read, as in three.js. NURBS curves, `LookAtProperty`, orthographic cameras, a second set of texture coordinates, and the ambient occlusion, displacement, reflection and specular maps are skipped.
 
 ### Errors
 
@@ -753,6 +891,9 @@ The loader raises for:
 - A position index outside `Vertices`. A last polygon with no negative index. A polygon of four or more corners with no area, or one that crosses itself so that no ear is left.
 - A mesh model with no mesh geometry. Models connected in a loop, or nested deeper than `MAX_MODEL_DEPTH`. A transform that flattens an axis.
 - A camera, a light or a material that its builder refuses.
+- A skin that deforms no geometry. A cluster with no `TransformLink`, a `TransformLink` that is not 16 numbers, or a cluster with not one weight for each index. A cluster with no bone.
+- A blend shape that holds something other than a `BlendShapeChannel`, or a channel with no shape. A shape with not three numbers for each index, or an index outside the positions. More blend shape channels than `MAX_MORPH_TARGETS`.
+- An animation curve with no `KeyTime` or `KeyValueFloat`, or not one value for each time. A curve on a curve node that is not read. A curve node that drives nothing. A stack with no layer. A blend shape channel with no model. A rotation curve with no keys.
 
 ## Fonts
 

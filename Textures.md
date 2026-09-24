@@ -4,20 +4,22 @@
 
 ![Two checkerboard cubes turn, nearest beside bilinear](out/textured.png)
 
-three.js: `Texture`, `DataTexture`, `DepthTexture`, `CompressedTexture`, `KTX2Loader`, `KTXLoader`, `DDSLoader`, `CubeTexture`, `Data3DTexture`, `DataArrayTexture`, `WebGLRenderTarget.texture`, `wrapS`, `wrapT`, `magFilter`, `minFilter`, `generateMipmaps`, `colorSpace`, `anisotropy`, `type`, `channel`, `RGBELoader`, `EXRLoader`.
+three.js: `Texture`, `DataTexture`, `DepthTexture`, `CompressedTexture`, `KTX2Loader`, `KTXLoader`, `DDSLoader`, `CubeTexture`, `Data3DTexture`, `DataArrayTexture`, `WebGLRenderTarget.texture`, `wrapS`, `wrapT`, `magFilter`, `minFilter`, `generateMipmaps`, `flipY`, `mapping`, `colorSpace`, `anisotropy`, `type`, `channel`, `RGBELoader`, `EXRLoader`.
 
 ## Make a texture
 
 ```mojo
-checkerboard(size, squares, first, second, wrap=REPEAT, filter=BILINEAR, mipmapped=True, alpha=COVERAGE)
-texture_from(image, wrap=REPEAT, filter=BILINEAR, color_space=None, mipmapped=True, alpha=COVERAGE)
-Texture(width, height, pixels, wrap=REPEAT, filter=BILINEAR, color_space=SRGB, mipmapped=True, alpha=COVERAGE)
+checkerboard(size, squares, first, second, wrap=CLAMP, filter=BILINEAR, mipmapped=True, alpha=COVERAGE)
+texture_from(image, wrap=CLAMP, filter=BILINEAR, color_space=None, mipmapped=True, alpha=COVERAGE)
+Texture(width, height, pixels, wrap=CLAMP, filter=BILINEAR, color_space=SRGB, mipmapped=True, alpha=COVERAGE)
 data_texture(width, height, numbers, channels=4, wrap=CLAMP, filter=NEAREST, mipmapped=False, alpha=COVERAGE)
 texture_of(framebuffer, wrap=CLAMP, filter=BILINEAR, mipmapped=True, alpha=COVERAGE)
 depth_texture_of(framebuffer, wrap=CLAMP)
 float_texture(width, height, floats, wrap=CLAMP, filter=BILINEAR, mipmapped=False, alpha=COVERAGE)
 float_texture_from(hdr_image, wrap=CLAMP, filter=BILINEAR, mipmapped=False, alpha=COVERAGE)
 ```
+
+Every texture clamps its edges by default, as three.js's `ClampToEdgeWrapping` does. Pass `REPEAT` to tile a texture. The glTF, OBJ, FBX and Collada loaders repeat by default, as their three.js loaders do.
 
 `checkerboard` builds a test pattern. `texture_from` takes a `DecodedImage` from the PNG reader. `Texture` takes row-major RGBA bytes from the top. The next three are below. The float textures are in [HDR images](#hdr-images).
 
@@ -53,6 +55,8 @@ var screen = Material(Color(255, 255, 255), picture, kind=BASIC)
 ```
 
 The texture is a copy, not a view. Drawing into the target again changes nothing the texture holds. The edges are clamped by default, as three.js clamps a render target's texture.
+
+A 3D, array or cube target reads back as a `Data3DTexture`, a `DataArrayTexture` or a `CubeTexture`. See [Layered render targets](Render-target-and-framebuffer#layered-render-targets). To copy part of one texture into another, or part of a frame into a texture, see [Texture copies](Render-target-and-framebuffer#texture-copies).
 
 It is a snapshot in bytes. Light above one was clamped or tone mapped when the image was resolved, and a later exposure cannot bring it back. That suits a picture on a screen in the scene. A linear texture that keeps a render's range for a later pass is a different thing, and this is not it.
 
@@ -284,17 +288,62 @@ A channel is `byte * 2^(exponent - 128) / 255`, worked in doubles and stored as 
 
 A channel holds halves or floats. A half widens to the float it spells, subnormals and all. `R`, `G` and `B` make RGBA, with `A` as the alpha or one where there is none. `Y` alone makes gray, with an alpha of one. Other channels are read past. Rows come out from the top line of the data window.
 
+### Six HDR files as a cube
+
+`loaders/hdr_cube.mojo` reads six Radiance `.hdr` files into a float cube texture. three.js: `HDRCubeTextureLoader`.
+
+```mojo
+var paths: List[String] = ["px.hdr", "nx.hdr", "py.hdr", "ny.hdr", "pz.hdr", "nz.hdr"]
+var cube = assets.cube_textures.add(read_hdr_cube_texture(paths, SEEN_FROM_OUTSIDE))
+```
+
+- `read_hdr_cube_texture(paths, layout, mipmapped)` reads the files in `px`, `nx`, `py`, `ny`, `pz`, `nz` order. `hdr_cube_texture_from(images, layout, mipmapped)` takes six `FloatImage`s.
+- Each face is a float texture: `LINEAR`, `CLAMP`, `BILINEAR` and no chain, the settings of three.js's loader.
+- `SEEN_FROM_OUTSIDE` reads the files as three.js's cube loaders read them. See `cube_texture_from`.
+- three.js's default type is `HalfFloatType`, which rounds each value to a half. This keeps the floats, as three.js's `setDataType(FloatType)` does.
+- `tests/test_hdr_cube.mojo` compares the faces with the floats that three.js 0.180 reads, in `assets/hdr_cube/three.json`.
+
+### Read an UltraHDR file
+
+`loaders/ultrahdr.mojo` reads an UltraHDR (JPEG_R) file as an HDR image. three.js: `UltraHDRLoader`.
+
+```mojo
+var hdr = read_ultrahdr("photo.jpg")
+var sky = assets.textures.add(float_texture_from(hdr.image, mipmapped=True))
+```
+
+An UltraHDR file holds two JPEG files: the SDR image and a gain map. The SDR image's MPF segment says where the gain map is. The gain map's XMP holds the `hdrgm` attributes, which `hdr.metadata` keeps. The HDR image is the SDR image made brighter where the gain map says, by three.js's formula and its table of `SRGBToLinear`. Each value is clamped to 0 and 65,504.
+
+- `parse_ultrahdr(bytes)` reads the bytes of a file. `apply_gain_map(sdr, gain, metadata)` applies a gain map to decoded images.
+- `render.jpeg` decodes the two JPEG files. It agrees with libjpeg to one level. A browser decodes them in three.js.
+- A gain map of another size is scaled bilinearly by `scale_gain_map`. A browser's canvas scales it in three.js, with a filter of its own.
+- The alpha is one. three.js fills each alpha with 255.
+- An APP1 segment that is not XMP, such as EXIF data, is read past. three.js throws a `TypeError`.
+- A number in the metadata that is not finite, or an HDR capacity range of zero, is refused. three.js gives an image of `NaN`s.
+- `tests/test_ultrahdr.mojo` compares the images with what three.js 0.180 gives for the files in `assets/ultrahdr/`. The node script gives three.js the pixels that `render.jpeg` decodes, so the segments, the XMP and the formula are three.js's own.
+
 ### An equirectangular environment or background
 
-`cube_from_equirectangular(image, size=None, mipmapped=None)` turns a panorama into a `CubeTexture`. three.js does the same when a texture with `EquirectangularReflectionMapping` becomes a background or an environment. Each face texel reads the panorama at `equirect_uv` of its direction, three.js's `equirectUv`.
+A panorama with an equirectangular `mapping` is read directly, at `equirect_uv` of each direction. `equirect_uv` is three.js's `equirectUv`.
 
-The faces keep the panorama's texel type, color space, filter and alpha mode. A float panorama gives float faces. The face size is the panorama's height by default, as in three.js. The faces get a chain if the panorama has one, and `mipmapped=True` asks for one. A rough surface reads the chain, see [Materials](Materials#the-environment).
+```mojo
+var panorama = float_texture_from(decode_rgbe(bytes), mipmapped=True)
+panorama.mapping = EQUIRECTANGULAR_REFLECTION_MAPPING
+var sky = assets.cube_textures.add(cube_of_panorama(panorama))
+var chrome = Material(Color(255, 255, 255), kind=BASIC, env_map=sky)
+scene.background = texture_background(assets.textures.add(panorama^))
+```
+
+`cube_of_panorama(image, size=None)` makes the environment: a `CubeTexture` that holds the panorama. `sample` and `sample_level` read the panorama, and so does the GPU kernel. The cube also holds six faces from `cube_from_equirectangular`, for the readers that walk the texels, such as a light probe. Its mapping is the panorama's. A texture background with an equirectangular mapping is read by direction too, not stretched.
+
+`cube_from_equirectangular(image, size=None, mipmapped=None)` turns a panorama into six faces. three.js does the same in `WebGLCubeRenderTarget.fromEquirectangularTexture`. The faces keep the panorama's texel type, color space, filter and alpha mode. The face size is the panorama's height by default, as in three.js. The faces get a chain if the panorama has one.
+
+A standard or physical surface reads a PMREM. `prefilter_environments(scene, assets)` in `renderers/environment.mojo` builds one for each environment that needs it, as three.js's `WebGLCubeUVMaps` does. A panorama cube is prefiltered from the panorama. See [PMREM](#pmrem).
 
 ### What is not ported
 
 - Half-float storage. three.js's loaders default to `HalfFloatType`. Here a half widens to a float, which holds every half exactly.
-- The `mapping` field. Call `cube_from_equirectangular` and name the cube. The renderer does not convert a texture on its own.
-- The automatic PMREM. three.js prefilters an environment on its own. Here you call `pmrem_from_equirectangular`, see [PMREM](#pmrem).
+- The PMREM on first use. three.js builds it inside the renderer. Here the renderer only reads the assets, so you call `prefilter_environments` before the frame. The scene JSON reader calls it for you.
 - Light above one in a background. The backdrop crosses to both backends as sRGB bytes, so a background clips at one before tone mapping. A reflection keeps the floats.
 - RGBE: XYZE pixels, the old Radiance run-length scheme, and every orientation but `-Y +X`. The first is refused, and three.js reads none of them correctly.
 - EXR: tiled, deep and multi-part files, PXR24, B44, B44A, DWAA and DWAB compression, luminance-chroma images, subsampled channels, and `UINT` color. Each is refused by name. three.js reads all but the last two.
@@ -372,6 +421,10 @@ The faces are held in three.js's order: `POSITIVE_X`, `NEGATIVE_X`, `POSITIVE_Y`
 
 Every face is what a camera at the center of the box sees looking out along one axis. `face_forward(face)` is the axis and `face_up(face)` is the camera's up. The up is positive y for the four side faces, and the z axis for the two faces on y. These are three.js's own six ups. A `CubeCamera` renders the faces this way, and the sampler reads them this way, so a rendered cube needs no flip.
 
+three.js's `CubeCamera` uses the same ups with a field of view of minus ninety degrees. That turns each view a half turn. WebGL then stores the render from the bottom row up.
+
+Thus a face of three.js's cube render target is a face here with each row mirrored. three.js samples it through OpenGL's cube map table with `flipEnvMap` set to one. Each texel then stands for the same direction as it does here. `tests/test_cube_texture.mojo` checks each texel of each face against that table.
+
 three.js reads six image files in a different layout. The px image is the view along -x, and the nx image is the view along +x. No image is mirrored. three.js gets this layout from an OpenGL cube map and a sign, `flipEnvMap`, that turns the x axis over.
 
 Here `cube_texture_from` takes a `CubeLayout`. `SEEN_FROM_INSIDE`, the default, reads each image as it is. `SEEN_FROM_OUTSIDE` swaps the px and nx images on the way in. Use it for six image files that three.js's `CubeTextureLoader` reads.
@@ -382,7 +435,15 @@ Here `cube_texture_from` takes a `CubeLayout`. `SEEN_FROM_INSIDE`, the default, 
 
 A face is read at its full size, never down a mip chain. A reflection's direction changes across a surface at a rate that is not the surface's own texture footprint. The same rule keeps a matcap out of its chain. One reader asks for the chain by a number of its own: a physical surface reads it by its roughness. `sample_level(direction, level)` reads a face `level` down, and `levels()` says how many there are. See [Materials](Materials#the-environment).
 
-A face must be wrapped `CLAMP`. A coordinate past a face's edge belongs to the next face, and a flat image has no next face to read. The bilinear filter's neighbors at an edge hold that edge.
+A face must be wrapped `CLAMP` on both axes. A coordinate past a face's edge belongs to the next face, and a flat image has no next face to read. The bilinear filter's neighbors at an edge hold that edge.
+
+### Reflection, refraction and a turn
+
+A cube's `mapping` says how a basic, lambert or phong surface looks into it. `CUBE_REFLECTION_MAPPING`, the default, reads along `reflected(toward_eye, normal)`. `CUBE_REFRACTION_MAPPING` reads along `refracted(toward_eye, normal, ratio)`, GLSL's `refract`, by the material's `refraction_ratio`. A panorama cube takes the two equirectangular mappings. See [Materials](Materials#environment-map).
+
+`env_rotation(euler)` gives the `Basis3` that turns a lookup direction, three.js's `envMapRotation` uniform. three.js negates the three angles. It flips y and z back for a loaded cube and reads it through `flipEnvMap`.
+
+This port swapped those images when it loaded them, so every environment turns by one matrix. `Basis3.turn` applies it on both backends.
 
 ### CubeTextureStore
 
@@ -390,7 +451,9 @@ A face must be wrapped `CLAMP`. A coordinate past a face's edge belongs to the n
 
 ### Errors
 
-- A cube needs exactly six faces. Each must hold texels, be square, be the size of the others, and be wrapped `CLAMP`.
+- A cube needs exactly six faces. Each must hold texels, be square, be the size of the others, and be wrapped `CLAMP` on both axes.
+- A cube with a panorama needs an equirectangular mapping, and a cube of six images a cube mapping. `cube_of_panorama` refuses a panorama without an equirectangular mapping.
+- `env_rotation` refuses an angle that is not finite and an order that is none of the six.
 - `cube_texture_from` refuses a layout that is neither named value, and an empty image. It refuses a file whose color space cannot be interpreted when none is given.
 - `validate()` refuses a face edited into nonsense after the cube was built. The GPU upload calls it again.
 - The store refuses `NO_CUBE_TEXTURE`, `SCENE_ENVIRONMENT` and any id it does not hold.
@@ -401,7 +464,7 @@ A face must be wrapped `CLAMP`. A coordinate past a face's edge belongs to the n
 
 `render/pmrem.mojo` and `render/cube_uv.mojo`. A PMREM is an environment prefiltered for every roughness. A rough `STANDARD` or `PHYSICAL` surface reads it and sees the environment blurred by its own lobe. Without one, the surface reads the cube's box-filtered chain.
 
-three.js: `PMREMGenerator.fromCubemap`, `PMREMGenerator.fromEquirectangular`, `cube_uv_reflection_fragment`.
+three.js: `PMREMGenerator.fromCubemap`, `PMREMGenerator.fromEquirectangular`, `PMREMGenerator.fromScene`, `cube_uv_reflection_fragment`.
 
 ```mojo
 var sky = pmrem_from_cube(cube_texture_from(images, SEEN_FROM_OUTSIDE))
@@ -414,8 +477,29 @@ var hdr = assets.cube_textures.add(pmrem_from_equirectangular(panorama))
 |---|---|
 | `pmrem_from_cube(cube)` | A copy of `cube` with its PMREM in `cube_uv`. Byte or float faces. |
 | `pmrem_from_equirectangular(image)` | The faces of `cube_from_equirectangular`, with a PMREM read straight from the panorama. |
+| `pmrem_from_scene(renderer, scene, assets, sigma=0, near=0.1 m, far=100 m, size=256, position=origin)` | A scene drawn into six float faces around a point, then prefiltered. See [Environments from a scene](#environments-from-a-scene). |
+| `pmrem_from_faces(cube, sigma)` | `pmrem_from_cube` with the sharpest copy blurred by `sigma` first. |
 
-The result is an ordinary `CubeTexture`. Name it as an env map, as a scene's `environment` or as a background. `is_prefiltered()` says whether a cube holds a PMREM. three.js's `fromScene` is `Renderer.render_cube` and then `pmrem_from_cube`.
+The result is an ordinary `CubeTexture`. Name it as an env map, as a scene's `environment` or as a background. `is_prefiltered()` says whether a cube holds a PMREM.
+
+### Environments from a scene
+
+`pmrem_from_scene` in `renderers/environment.mojo` is three.js's `PMREMGenerator.fromScene`. It draws the scene six times from `position`, one face for each axis, into float targets. Light above one stays: a panel that glows at fifty stays at fifty. There is no tone mapping, as in three.js. Where nothing is drawn, a face shows the scene's color background, or else the renderer's background. `sigma`, an angle, blurs the sharpest copy before the other copies are made.
+
+`environments/room_environment.mojo` holds two scenes made for it. `room_environment(assets)` is three.js's `RoomEnvironment`: a white room with six boxes, six glowing panels and one bulb. `debug_environment(assets)` is three.js's `DebugEnvironment`: a room with a red, a green and a blue panel.
+
+```mojo
+var room = room_environment(assets)
+var studio = pmrem_from_scene(renderer, room, assets, sigma=Angle(0.04, RADIAN))
+scene.environment = assets.cube_textures.add(studio^)
+```
+
+These are the differences from three.js:
+
+- Each face is a `CubeCamera` face, and `pmrem_from_faces` reads it in the direction of each texel. three.js draws straight into the cube UV layout with its own face cameras. The image is the same environment.
+- three.js's blur for `sigma` keeps the pole of the last blur it ran. Here the pole is +y, the pole the blur starts with.
+- The room keeps the box's texture coordinates. three.js deletes them, and nothing reads them.
+- `pmrem_from_faces` refuses a `sigma` that is negative or not finite.
 
 ### The layout
 
@@ -448,6 +532,7 @@ Each pass finds its weights, the sine and cosine of each tap, and the position o
 
 - `pmrem_from_cube` refuses a cube that `CubeTexture.validate` refuses.
 - `pmrem_from_equirectangular` refuses a blank panorama.
+- `pmrem_from_scene` refuses what `CubeCamera` refuses: a size below one, or planes out of order.
 - `validate_cube_uv` refuses a layout image that is not float, `CLAMP` and `BILINEAR` with no chain. It refuses a size that is not three.js's layout. `CubeTexture.validate` calls it, and so does the GPU upload.
 
 ## 3D textures
@@ -540,26 +625,44 @@ The two ids are types. A bare number does not compile. `tests/compile_fail/` pro
 
 ## Wrap
 
-| Value | A coordinate of 1.5 reads |
-|---|---|
-| `REPEAT` | The same texel as 0.5. |
-| `CLAMP` | The edge texel. |
-| `MIRROR` | The image reflected, so tiles meet without a seam. |
+Each axis has its own wrap, as in three.js. `wrap_s` is three.js's `wrapS`, across. `wrap_t` is `wrapT`, up. The constructors take one `wrap` and set both. `set_wrap(mode)` sets both after construction.
+
+| Value | three.js | A coordinate of 1.5 reads |
+|---|---|---|
+| `REPEAT` | `RepeatWrapping` | The same texel as 0.5. |
+| `CLAMP` | `ClampToEdgeWrapping` | The edge texel. |
+| `MIRROR` | `MirroredRepeatWrapping` | The image reflected, so tiles meet without a seam. `MIRRORED_REPEAT` is the same value. |
 
 Under `REPEAT`, coordinates 0 and 1 name the same texel. Under `CLAMP` they name opposite edges.
 
 ## Filter
 
-| Value | Meaning |
-|---|---|
-| `NEAREST` | The texel the sample lands in. Hard edges. |
-| `BILINEAR` | The four nearest texels, blended by distance. |
+A texture has two filters, as in three.js. `mag_filter`, three.js's `magFilter`, reads a magnified sample. `min_filter`, three.js's `minFilter`, reads a minified sample.
+
+| Value | three.js | Inside a level | Level |
+|---|---|---|---|
+| `NEAREST` | `NearestFilter` | The texel the sample lands in. | The full-size image. |
+| `BILINEAR` | `LinearFilter` | The four nearest texels, blended by distance. | The full-size image. |
+| `NEAREST_MIPMAP_NEAREST` | `NearestMipmapNearestFilter` | The nearest texel. | The nearest level. |
+| `LINEAR_MIPMAP_NEAREST` | `LinearMipmapNearestFilter` | The four nearest texels. | The nearest level. |
+| `NEAREST_MIPMAP_LINEAR` | `NearestMipmapLinearFilter` | The nearest texel. | The two nearest levels, mixed. |
+| `LINEAR_MIPMAP_LINEAR` | `LinearMipmapLinearFilter` | The four nearest texels. | The two nearest levels, mixed. |
+
+`mag_filter` must be `NEAREST` or `BILINEAR`, because a magnified sample reads one level. `validate` refuses a mipmap filter there. `min_filter` can be any of the six.
+
+`plan_levels(level, levels, mag_filter, min_filter)` picks the levels and the filter inside them. At a level of zero or below, the sample is magnified and reads the full-size image through `mag_filter`. Above zero, `min_filter` decides. The nearest level is OpenGL's `ceil(level + 0.5) - 1`. Both rasterizers call `plan_levels`, and the kernel reads both filters from the texture table.
+
+OpenGL changes from magnification to minification at 0.5 for a linear `magFilter` and a nearest-mipmap `minFilter`. This port changes at zero for every pair.
 
 ## Mipmaps
 
-`mipmapped=True` builds a chain of halved copies down to one texel. Sampling then picks the level whose texels match the pixel footprint, and blends between the two nearest levels. This stops a distant surface from shimmering.
+`mipmapped=True` builds a chain of halved copies down to one texel. Sampling then picks the level whose texels match the pixel footprint. This stops a distant surface from shimmering.
 
-The chain is built by default, as three.js's `Texture` sets `generateMipmaps` and `LinearMipmapLinearFilter`, and the filter is bilinear by default, as three.js's `LinearFilter` is. Pass `mipmapped=False` or `NEAREST` to turn either off.
+The chain is built by default, as three.js's `Texture` sets `generateMipmaps`. The constructors take one `filter` and set `mag_filter` to it. `minifying(filter, mipmapped)` gives the `min_filter`.
+
+`BILINEAR` with a chain is `LINEAR_MIPMAP_LINEAR`, three.js's default. `NEAREST` with a chain is `NEAREST_MIPMAP_LINEAR`. Without a chain, `min_filter` is the filter itself. Pass `mipmapped=False` or `NEAREST` to turn either off.
+
+A mipmap `min_filter` on a texture without a chain reads its one image, with the filter's own rule inside it.
 
 The chain costs a third more memory. It is built in premultiplied linear light, unless the texture ignores its alpha.
 
@@ -588,9 +691,31 @@ An alpha map must ignore its alpha too, and must be `LINEAR`. Its green channel 
 
 ## Coordinates
 
-`u` runs from left to right and `v` from bottom to top. Rows in memory run from the top. Sampling flips once, as three.js's `flipY` does.
+`u` runs from left to right. Rows in memory run from the top. `flip_y`, three.js's `flipY`, says which way `v` runs.
 
-`channel`, three.js's `Texture.channel`, says which set of the geometry's coordinates a texture reads. `UV_CHANNEL_0`, the default, reads `uv`. `UV_CHANNEL_1` reads `uv1`. Only an ambient occlusion map or a light map can read the second set. See [Light map](Materials#light-map).
+| `flip_y` | `v` of zero reads | Default for |
+|---|---|---|
+| `True` | The bottom row. | An image, as in three.js. |
+| `False` | The first row. | A glTF texture, a compressed texture and a KTX2 texture, as in three.js. |
+
+The texels do not move: `row_coordinate(v, flip_y)` gives the row a `v` lands on, and both rasterizers call it. three.js flips the image on upload instead, with the same result.
+
+## Mapping
+
+`mapping`, three.js's `Texture.mapping`, says how a texture is laid over what reads it. Its value is three.js's constant.
+
+| Value | three.js | Read |
+|---|---|---|
+| `UV_MAPPING` | `UVMapping` (300) | By a surface's texture coordinates. The default. |
+| `CUBE_REFLECTION_MAPPING` | `CubeReflectionMapping` (301) | Six faces, along the reflected view. |
+| `CUBE_REFRACTION_MAPPING` | `CubeRefractionMapping` (302) | Six faces, along the refracted view. |
+| `EQUIRECTANGULAR_REFLECTION_MAPPING` | `EquirectangularReflectionMapping` (303) | A panorama, along the reflected view. |
+| `EQUIRECTANGULAR_REFRACTION_MAPPING` | `EquirectangularRefractionMapping` (304) | A panorama, along the refracted view. |
+| `CUBE_UV_REFLECTION_MAPPING` | `CubeUVReflectionMapping` (306) | A PMREM's layout, at a roughness. |
+
+A map ignores its texture's mapping, as in three.js. A panorama with an equirectangular mapping can be a background or an environment. See [An equirectangular environment or background](#an-equirectangular-environment-or-background). `render.pmrem` gives its layout `CUBE_UV_REFLECTION_MAPPING`.
+
+`channel`, three.js's `Texture.channel`, says which set of the geometry's coordinates a texture reads. `UV_CHANNEL_0`, the default, reads `uv`. `UV_CHANNEL_1` reads `uv1`. Any map can read either set. See [Light map](Materials#light-map).
 
 ## Transform
 
@@ -605,9 +730,17 @@ A texture can move, tile and turn on a surface. three.js: `offset`, `repeat`, `r
 
 Set the fields after construction, as in three.js. `uv_transform()` returns the matrix they make. See [Math](Math#matrix3) for its order.
 
-The renderer carries every coordinate of a mesh through its map's matrix before the fragment samples with it. The texture itself does not change. The wrap mode still decides what a coordinate past the edge reads. Both rasterizers get the same coordinates.
+Each map is sampled at its own coordinate, as in three.js. The texture's channel picks the raw pair, and its matrix moves that pair. The texture itself does not change. The wrap mode still decides what a coordinate past the edge reads. `ignoring_alpha()` copies the transform and the channel.
 
-A fragment samples the map, the emissive map and the alpha map at one coordinate. A material that names more than one must give them all the same transform. The renderer refuses them otherwise. `ignoring_alpha()` copies the transform, so two maps from one image agree.
+`placement()` returns a `UvPlacement`: the channel and the top two rows of the matrix. `place(uv, uv1)` gives the coordinate where the map is sampled.
+
+### How the rasterizers place a map
+
+The corners carry the geometry's two raw pairs, `uv` and `uv1`. A geometry with no `uv1` carries its `uv` twice. Each fragment interpolates both pairs, and each map moves its own pair by its own matrix. The matrix is linear, so this is the same as moving each corner and then interpolating, to the rounding. three.js moves each corner in the vertex shader, one varying for each map.
+
+The CPU rasterizer builds the placements once for each triangle. The GPU reads them from the texture table. The last seven columns of a texture's row are its six matrix numbers, bit for bit, and its channel. A triangle carries only its map ids, so no lane and no state column changes. See [GPU backend](GPU-backend#texture-table).
+
+A map's mip level and a normal map's tangent frame come from that map's own coordinates, one pixel right and one pixel up. The anisotropy frame uses the normal map's coordinates, or the clear coat normal map's, or the raw `uv`, as three.js does.
 
 ```mojo
 var board = checkerboard(64, 8, white, blue)
@@ -623,15 +756,20 @@ var id = assets.textures.add(board^)
 |---|---|
 | `data_texture(width, height, numbers, channels)` | A texture from fractions. See [From numbers](#from-numbers). |
 | `texture_of(framebuffer)`, `depth_texture_of(framebuffer)` | A texture from a render, and from its depth. See [From a render](#from-a-render). |
-| `sample(u, v) -> FloatColor` | The color at a coordinate, level zero. |
-| `sample_level(u, v, level) -> FloatColor` | Trilinear, between two mip levels. |
+| `sample(u, v) -> FloatColor` | The color at a coordinate, level zero, through `mag_filter`. |
+| `sample_level(u, v, level) -> FloatColor` | The color at a fractional level, through both filters. See [Filter](#filter). |
+| `sample_at(u, v, level) -> FloatColor` | One named level, through `filter_at(level)`. |
 | `texel(x, y) -> Color` | One stored texel. A float texture refuses it. |
 | `wrapped_texel(x, y, level=0) -> FloatColor` | One texel as light, wrapped. Floats as they are, bytes through the ramp. |
 | `is_blank() -> Bool` | The blank texture, which samples as opaque white. |
 | `ignoring_alpha() -> Texture` | A copy that ignores its alpha, with its chain rebuilt. |
 | `uv_transform() -> Matrix3` | The transform on the coordinates, from the four fields above. |
+| `placement() -> UvPlacement` | The channel and the matrix, as the rasterizers read them. |
 | `sample_footprint(u, v, footprint) -> FloatColor` | One trilinear sample, or several along a footprint's long axis. See [Anisotropy](#anisotropy). |
-| `validate()` | Refuse a wrap, filter, color space, alpha mode, texel type or channel that is none of the named values, a float texture that is not `LINEAR`, or an anisotropy below one or above `MAX_ANISOTROPY`. |
+| `validate()` | Refuse a wrap, filter, mapping, color space, alpha mode, texel type or channel that is none of the named values, a mipmap `mag_filter`, a float texture that is not `LINEAR`, or an anisotropy below one or above `MAX_ANISOTROPY`. |
+| `wrap_s`, `wrap_t`, `set_wrap(mode)` | The wrap across and up. See [Wrap](#wrap). |
+| `mag_filter`, `min_filter` | The two filters. See [Filter](#filter). |
+| `flip_y`, `mapping` | Which way `v` runs, and how the texture is laid. See [Coordinates](#coordinates) and [Mapping](#mapping). |
 | `levels`, `width`, `height`, `alpha`, `anisotropy` | The chain length, the base size, the alpha mode and the tap count. |
 | `channel` | Which coordinates the texture reads: `UV_CHANNEL_0` or `UV_CHANNEL_1`. |
 | `texel_type`, `pixels`, `data` | `UNSIGNED_BYTE_TYPE` with bytes in `pixels`, or `FLOAT_TYPE` with floats in `data`. See [HDR images](#hdr-images). |
@@ -644,12 +782,11 @@ var id = assets.textures.add(board^)
 ## Errors
 
 - Dimensions must be positive, and the buffer length must match.
-- A wrap, filter, color space, alpha mode or channel that is none of its named values raises. The GPU upload checks again.
+- A wrap, filter, mapping, color space, alpha mode or channel that is none of its named values raises. A mipmap `mag_filter` raises. The GPU upload checks again.
 - A `checkerboard` size must divide evenly by its square count.
 - A `data_texture` with a channel count outside one through four, a length that does not match, or a number that is not finite.
 - A `float_texture` with a length that does not match, or a number that is not finite. A float texture that is not `LINEAR`, or a texel type that is none of the two, raises in `validate`.
 - The RGBE and EXR readers refuse a file cut short, a malformed header, and each feature in [What is not ported](#what-is-not-ported).
-- The renderer refuses a map and an emissive map on one material whose transforms differ.
 - An anisotropy below one, or above `MAX_ANISOTROPY`, raises in `validate`.
 - A `Footprint` with no taps, or a non-finite level or step, raises in `sample_footprint`.
 - See [Cube textures](#cube-textures) for what a cube refuses, and [KTX2 and compressed formats](#ktx2-and-compressed-formats) for what a compressed payload or container refuses.

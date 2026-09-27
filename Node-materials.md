@@ -89,7 +89,7 @@ var screen = assets.materials.add(shader_material(assets.programs.add(toy^)))
 
 ## Outputs
 
-A graph sets one to thirteen outputs. Each output replaces one part of the material's own shading. The material keeps every part that the graph does not set.
+A graph sets one to fifteen outputs. Each output replaces one part of the material's own shading. The material keeps every part that the graph does not set.
 
 | Output | Type | three.js | What it replaces |
 |---|---|---|---|
@@ -105,6 +105,8 @@ A graph sets one to thirteen outputs. Each output replaces one part of the mater
 | `BACKDROP_NODE` | `vec3` | `backdropNode` | The diffuse light, mixed by `BACKDROP_ALPHA_NODE` where that is set. The specular light and the glow are added after it. See [The scene behind](#the-scene-behind). |
 | `BACKDROP_ALPHA_NODE` | `float` | `backdropAlphaNode` | Nothing. It is how much of the backdrop replaces the diffuse light, zero to one. |
 | `FRAGMENT_NODE` | `vec4` | `fragmentNode` | All of the material's shading: the color and the alpha. The fog veils it. The alpha test, the alpha hash and the output node do not run. |
+| `ROUGHNESS_NODE` | `float` | `roughnessNode` | A standard or physical surface's roughness, its map included. |
+| `METALNESS_NODE` | `float` | `metalnessNode` | A standard or physical surface's metalness, its map included. |
 | `SIZE_NODE` | `float` | `sizeNode` | A point's width in pixels: the material's size and its attenuation. Only a point reads it. See [Points and lines](#points-and-lines). |
 
 The alpha of the finished color stays what the fragment had. An output node changes only its color.
@@ -461,6 +463,29 @@ var wall = assets.materials.add(Material(Color(200, 200, 200), kind=PHYSICAL, no
 
 The program reads the target's texel at `gl_FragCoord.xy * aoPassMapScale`. With an ambient occlusion map, it takes the lower of the two values and applies `aoMapIntensity`, as three.js does. The result is the `AO_NODE`, so the physical shading dims the indirect light with it.
 
+## MaterialX
+
+`loaders.materialx` is three.js's `MaterialXLoader`. It reads a MaterialX document's materials into the store as node materials.
+
+```mojo
+var read = load_materialx("standard_surface_brass_tiled.mtlx", assets)
+var brass = read.ids[0]
+```
+
+- A `surfacematerial` whose shader is a `standard_surface` becomes a `PHYSICAL` material. A document with no surface material makes a `BASIC` material of each `nodegraph`, with its `out` output as the color.
+- An image path is read after the document's folder and the element's `fileprefix`. An image in the `srgb_texture` color space is decoded from sRGB. Each image repeats, as three.js sets it.
+- `read.names[i]` is the name of material `read.ids[i]`.
+
+A surface input that is a value sets the material's own number. An input that a graph drives becomes a node output: the color, the opacity, the roughness, the metalness, the glow or the normal. The loader refuses a graph that drives any other input, because this port has no node output for it.
+
+The library is three.js's: the math, the adjustments, the mix, the channels, the ramps, the splits and the noises. It also has `place2d`, `rotate2d`, `rotate3d`, the geometry nodes, `image` and `tiledimage`. The loader differs from three.js here:
+
+- `position` and `normal` in object space read the world ones. A fragment here has no object space, and for a mesh at the origin the two are the same.
+- `smoothstep`, `splitlr` and `splittb` take their inputs as the MaterialX specification names them. three.js passes them in another order.
+- `emission_color` multiplies `emission`, as the specification says. three.js reads `emissionColor`, which no document names.
+- A `gltf_pbr` surface is left as a plain physical material, as three.js leaves it.
+- `normalmap`, `heighttonormal`, `tangent`, `frame`, the unified noises and the matrix nodes are refused. The program has no tangents, no frame count and no matrices of those types.
+
 ## In a file
 
 `object_to_json` writes a node material's program in the material's `nodes` field, and `read_object_json` reads it back into `assets.programs`. three.js's loaders read the other fields of the material and ignore this one.
@@ -468,6 +493,48 @@ The program reads the target's texel at `gl_FragCoord.xy * aoPassMapScale`. With
 three.js writes each node of the graph with its type and its inputs. This port writes the compiled program instead: its floats, its uniforms and its custom attributes. It also writes where the program keeps the id of each texture and cube that it reads. Each texture and cube goes to the file's `textures` or `images` list, and the program names it by its uuid. So the loader gives the program the ids that the textures get in its own store. A texture uniform that names no texture is written as `null`.
 
 The writer refuses a program that reads a 3D or an array texture, because object JSON has no form for those textures.
+
+## Shaders from three.js's examples
+
+Five of the shaders in three.js's `examples/jsm/shaders` come as programs. Each compiles three.js's own GLSL through the subset, with three.js's default uniforms. Give the program's id to `shader_material`.
+
+| Function | three.js | What it draws |
+|---|---|---|
+| `toon_shader_1()` | `ToonShader1` | Two tones, and a rim where the camera sees past the edge. |
+| `toon_shader_2()` | `ToonShader2` | Bands of light, darker in steps. |
+| `toon_shader_hatching()` | `ToonShaderHatching` | Lines where the light is low. |
+| `toon_shader_dotted()` | `ToonShaderDotted` | Dots where the light is low. |
+| `volume_render_shader(style)` | `VolumeRenderShader1` | A ray marched through a 3D texture. See [Volume rendering](#volume-rendering). |
+
+The toon shaders are in `materials.toon_shaders`. Each one lights by one direction and one color. Set `uDirLightPos` to the light's direction in view space. A uniform that you set from a `Color` is decoded from sRGB, as three.js's color management decodes it.
+
+```mojo
+var program = toon_shader_1()
+var light = Vector3(0.5, 0.5, 1)
+light.normalize()
+program.set_uniform("uDirLightPos", light)
+var toon = assets.materials.add(shader_material(assets.programs.add(program^)))
+```
+
+### Volume rendering
+
+`volume_render_shader(style)` in `materials.volume_shader` marches a ray through a 3D texture of intensities. It colors the ray through a colormap. `VOLUME_MIP` shows the brightest value on the ray. `VOLUME_ISO` lights the first surface where the value passes `u_renderthreshold`.
+
+Draw it on a box that spans the volume, from the box's back faces, as three.js's `webgl2_materials_texture3d` example does:
+
+1. Make a `box` of the volume's size in texels, and translate it by half the size minus one half. Its local coordinates then run from -0.5 to the size minus 0.5.
+2. Set `u_data` to the 3D texture with `set_volume`, and `u_cmdata` to the colormap with `set_texture`.
+3. Set `u_size` to the size in texels, and `u_clim` to the two intensities that the colormap spans.
+4. Set `u_world_to_local` to the inverse of the box's world matrix. The default is the identity.
+5. Draw it with `shader_material(id, side=BACK_SIDE)`.
+
+The shader is three.js's, with these differences:
+
+- The fragment shader takes the world position and the camera into the box's space with `u_world_to_local`. three.js inverts the model-view matrix at each vertex instead.
+- The ray starts at the camera, not at the near plane. The two are the same for a camera outside the volume.
+- The style is set when the program is compiled, not by `u_renderstyle`.
+- A ray takes at most `VOLUME_MIP_STEPS` steps, 256, or `VOLUME_ISO_STEPS` steps, 64. three.js takes up to 887. A step is one texel, so a volume whose longest diagonal is that many texels is marched whole. A program runs at most `MAX_INSTRUCTIONS` instructions, and an ISO step reads five texels.
+- The march keeps what it finds in one `vec2`, and each step reads its place from the start. An ISO render refines each step and lights the first one that it finds. The steps and the colors are three.js's.
 
 ## How it runs
 

@@ -375,9 +375,9 @@ The mixer mixes each type of value the way three.js's `PropertyMixer` does.
 |---|---|---|
 | Number, color | Weighted mean, one number at a time. | Along the line. |
 | Rotation | Weighted mean along the arc, by `slerp`. | Along the arc. |
-| Flag | The value takes the pile if its share is at least one half. | The original takes it back if the missing weight is at least one half. |
+| Flag, string | The value takes the pile if its share is at least one half. | The original takes it back if the missing weight is at least one half. |
 
-The flag rule is three.js's `_select`. With two actions, the heavier action wins. With three or more, the order of the actions can decide a near tie, as it does in three.js.
+The flag and string rule is three.js's `_select`. With two actions, the heavier action wins. With three or more, the order of the actions can decide a near tie, as it does in three.js.
 
 ### Materials need the assets, and cameras need the cameras
 
@@ -666,6 +666,8 @@ In code, `morph_target_index(mesh.morph_target_dictionary, name)` gives the inde
 ## Ready-made clips
 
 `animation/animation_clip_creator.mojo` is three.js's `AnimationClipCreator`. Each function returns a clip of one track, with no name.
+
+The shake and pulsation factories compute their key count without a counting loop. A nonfinite duration or an unrepresentable key count raises before the random generator advances.
 
 | Function | three.js | The track |
 |---|---|---|

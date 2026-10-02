@@ -10,6 +10,19 @@ three.js: `OBJLoader`, `MTLLoader`, `STLLoader`, `PLYLoader`, `GLTFLoader`, `Col
 
 To write these files, see [Exporters](Exporters). To read a scene in three.js JSON, see [Scene JSON](Scene-JSON).
 
+## Text encoding
+
+The glTF and FBX byte readers require valid UTF-8 text. This includes the
+JSON chunk in a GLB file and binary FBX names and string properties.
+Malformed text raises an error before it becomes a string. Valid Unicode
+names are preserved. Binary payloads keep their own format rules.
+
+The Gaussian splat glTF readers and PLY header reader use the same checked
+UTF-8 conversion. Draco metadata names, VTK detection headers and UltraHDR
+XMP also reject malformed encoding. `UsdzFiles.text` refuses bytes that are
+not valid UTF-8. This does not change a format that explicitly uses lossy
+decoding elsewhere.
+
 ## Read a file
 
 ```mojo
@@ -23,6 +36,8 @@ var shape = assets.geometries.add(model.objects[0].take_geometry())
 |---|---|
 | `read_obj(path) -> ObjModel` | Read a file. |
 | `parse_obj(text) -> ObjModel` | Read the text of one. |
+
+OBJ polygon convexity is checked in translated, widened coordinates so small or large finite model scales do not change whether a face is accepted.
 
 ## ObjModel and ObjObject
 
@@ -213,7 +228,9 @@ var shape = assets.geometries.add(model.take_geometry())
 | `parse_stl_text(text) -> StlModel` | Read the text of an ASCII file. |
 | `is_binary_stl(bytes) -> Bool` | Tell the two encodings apart, as three.js does. |
 
-A file exactly as long as its face count says is binary. Otherwise, a file with `solid` in its first ten bytes is ASCII. Any other file is binary.
+ASCII input can begin with one UTF-8 byte-order mark. Both byte and text parsers ignore that leading marker; embedded markers remain data.
+
+A file exactly as long as its face count says is binary. Otherwise, a file with `solid` starting at byte offset zero through four is ASCII. Any other file is binary.
 
 ### StlModel
 
@@ -1134,10 +1151,19 @@ A text that bends the grammar is refused with the byte it went wrong at. Nesting
 
 The reader reads elements, attributes, text, CDATA sections, comments and processing instructions. It resolves the five named entities and character references. It changes each line ending to a line feed. It skips a document type declaration, so an entity that the declaration names is not known. It does not resolve namespaces: `a:b` is the name of the element.
 
-A text that is not well formed is refused with the byte it went wrong at:
+The reader refuses these malformed forms with their byte position:
 
 - No root element, or text after it. A declaration, a comment, a CDATA section or an instruction that is not closed.
 - A malformed name or tag. An attribute without a quoted value, a `<` in a value, or an attribute given twice.
 - An end tag that does not match, or an element that is not closed.
 - An entity that is not known, or a character reference that names no character.
 - Elements nested deeper than `MAX_XML_DEPTH`.
+- Forbidden XML characters, signed character references, a double hyphen inside a comment, or `]]>` outside CDATA.
+
+CRLF and CR become LF in text and CDATA. Raw whitespace in attributes becomes a space; a CRLF pair gives one space. Character references keep the character they name. Quoted delimiters and comments inside a document type do not close it early. No external data is read and declared entities are not expanded.
+
+Names follow XML 1.0 fifth edition `NameStartChar` and `NameChar`, including their Unicode limits. A processing instruction needs a name and whitespace before its data. Its target cannot be `xml` in any letter case.
+
+An XML declaration can appear only at the start, after an optional byte order mark. Its fields are `version`, optional `encoding`, then optional `standalone`. Version syntax accepts `1.` followed by one or more digits. Each such version uses XML 1.0 character rules. At most one document type declaration can appear before the root. Its name, external identifier and closing delimiters are checked.
+
+This is a limited reader, not a complete XML validator. It does not validate DTD contents or root-name agreement with the DTD. It does not expand DTD entities or load external data. Namespace constraints are not checked. Input is a UTF-8 `String`; an encoding declaration does not transcode it.

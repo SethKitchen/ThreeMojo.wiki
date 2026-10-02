@@ -29,6 +29,32 @@ These three.js members are not ported:
 - `Vector3.setFromColor` and `Color.setFromVector3` join two packages that do not import each other.
 - `Triangle.getInterpolatedAttribute` reads an attribute.
 
+## Scalar lengths and directions
+
+`math.norm` provides `length2`, `length3`, and `length4` for scalar components.
+The matching `normalized2`, `normalized3`, and `normalized4` functions return
+component tuples. Each function keeps the input precision, either `Float32`
+or `Float64`.
+
+Finite nonzero directions normalize to unit length even when a direct squared
+norm overflows or underflows. Zero directions stay zero. A length can return
+infinity when the true length cannot fit in the input type. Ordinary inputs
+keep the direct sum-of-squares arithmetic. Vector and quaternion normalization
+use these shared functions. A zero quaternion still becomes the identity.
+
+Matrix axis lengths, rotation extraction, and decomposition use the same
+scale-safe directions. Decomposition refuses nonfinite entries, zero axes,
+and axis lengths that cannot fit in `Float32`. It leaves output arguments
+unchanged on these errors. A mirrored transform keeps its negative x scale
+even when the direct determinant underflows or overflows.
+
+Rotation tests inspect only the linear 3-by-3 block. They refuse a nonfinite
+axis or tolerance and a negative tolerance. Extreme finite uniform scales
+still qualify as scaled rotations.
+
+Squared lengths and dot products return their direct arithmetic result. They
+can overflow or underflow even when a length or unit direction is representable.
+
 ## Vector2 and Vector3
 
 `Vector2(x, y)` and `Vector3(x, y, z)` hold `Float32` components. Both are value types. Assignment copies.
@@ -89,6 +115,27 @@ It has the `Vector3` members that make sense in four dimensions, with the same a
 `Matrix4.transform_point` divides by `w` and discards it. `apply_matrix4` keeps the whole product.
 
 The two axis-angle setters are three.js's `setAxisAngleFromQuaternion` and `setAxisAngleFromRotationMatrix`. Their thresholds and their fallback axes are three.js's, and the tests compare them with three.js 0.180. A half turn whose largest diagonal element is below a hundredth gets one of three.js's three fixed axes, such as `(0, 0.707106781, 0.707106781)`.
+
+## Matrix inverses
+
+Matrix inverses retain the direct Float32 cofactor arithmetic for ordinary
+inputs. Extreme component ranges and strong determinant cancellation use a
+shared Float64 cofactor fallback. For finite inputs, error-free expansions
+retain the exact determinant sign and zero. The fallback sums all expansion
+components before division. It does not reject a small nonzero determinant.
+
+This preserves representable inverses when Float32 intermediate products
+overflow, underflow or cancel. The ordinary-range screen bounds all determinant
+products, including cancellation inside cofactors. Nonfinite inputs retain
+the previous propagation behavior.
+
+The singular contracts stay the same: `Matrix2.inverse` raises, and `Matrix3`
+and `Matrix4` invert to zeros. An inverse entry outside the Float32 range
+becomes signed infinity. It does not make the matrix singular.
+
+The two normal-matrix methods share one checked inverse-transpose path. They
+refuse a singular or nonfinite linear block and an inverse that cannot fit
+in `Float32`.
 
 ## Matrix3
 
@@ -169,6 +216,14 @@ m.multiply(translation(-10, 0, 0))     # a rotation about (10, 0, 0)
 `math/bounds.mojo`. The volumes a renderer tests against, and the plane a frustum is made of. All three hold bare `Float32` meters, as `Vector3` does.
 
 An empty box or sphere holds no points. It is a value, not an error. A box is empty when a corner is inside out on any axis. A sphere is empty when its radius is negative. Every operation treats an empty bound as the set it is.
+
+Empty boxes keep the same set behavior whether their inside-out corners
+are finite or infinite. Every box contains an empty box, and an empty box
+intersects no box. Expanding or translating an empty box keeps it empty.
+A negative size creates an empty box even when rounding would make its two
+corners equal.
+
+A contraction larger than a finite box extent leaves an empty box. This also holds when rounded corners would be equal. Exact half-extent contraction still leaves a nonempty point or face.
 
 Expanding an empty bound by a point gives the bound of that one point. A union with one changes nothing. An overlap test with one is false. A transform leaves one empty.
 
@@ -298,7 +353,11 @@ An empty sphere or box is hit nowhere. A ray parallel to a plane meets it only w
 | `look_at(eye, target, up)` | The view matrix of a camera at `eye`. |
 | `viewport(width, height)` | Normalized device space to pixels. Rows count down. |
 
-Each raises for a degenerate volume. `look_at` never raises. A camera at its own target looks down its own -z. An up vector along the view direction is nudged off it, as three.js does.
+Projection bounds must be finite and ordered. An infinite far plane is refused. The builders raise if the volume is degenerate or a required coefficient cannot fit in `Float32`. Intermediate overflow uses a wider calculation when the final coefficients can fit.
+
+Both `Matrix4.look_at` and the view builder use the same basis. Positions must be finite. Up must be finite and nonzero. A camera at its own target uses +z as its backward axis. Parallel up is nudged off the view direction. The basis accepts very small and large finite directions.
+
+`Matrix4.look_at` keeps translation and the bottom row, and leaves the matrix unchanged on failure. The view builder also refuses an offset that cannot fit in `Float32`. Frustum builders refuse nonfinite matrices and depth distances.
 
 Normalized device space is unitless. World space is meters and screen space is pixels. The matrices meet in the middle.
 
@@ -317,6 +376,8 @@ Normalized device space is unitless. World space is meters and screen space is p
 | `interpolate(point, at_a, at_b, at_c) -> Vector3` | Three corner values mixed by the barycentric weights. |
 | `is_front_facing(direction) -> Bool` | True if a ray along the direction meets the front. |
 | `closest_point_to_point(point) -> Vector3` | The nearest point on the face, an edge or a corner. |
+
+Barycentric queries use widened signed-area products. Thin triangles keep their nonzero area instead of losing it to a difference of dot products. Off-plane queries use the orthogonal projection onto the plane. Octree containment uses the same calculation.
 
 A degenerate triangle has its corners on one line. It has no normal, no plane and no barycentric coordinates, and those questions raise. three.js answers them with a zero vector or `null`. `closest_point_to_point` still answers: it uses the nearest point of the three edges.
 
@@ -346,7 +407,9 @@ A degenerate triangle has its corners on one line. It has no normal, no plane an
 
 `damp(x, y, rate, delta)` takes the frame time as a `Duration`. `smooth_step(x, low, high)` has three.js's argument order. The shaders read `smoothstep(edge0, edge1, x)` from `math/smoothstep.mojo`, in GLSL's order.
 
-A function that a GPU kernel calls must not call `std.math.atan` or `atan2`. They call libm, and a GPU has no libm. On a card before sm_80, `atan2` does not link. Use `atan_float32` and `atan2_float32` from `math/arc_tangent.mojo`. They are Cephes's `atanf` in plain arithmetic, and the CPU calls them too.
+A function that a GPU kernel calls must not call `std.math.atan` or `atan2`. They call libm, and a GPU has no libm. On a card before sm_80, `atan2` does not link. Use `atan_float32` and `atan2_float32` from `math/arc_tangent.mojo`. They are Cephes's `atanf` in plain arithmetic, and the CPU calls them too. Signed zeros and infinite coordinates follow the IEEE quadrant rules.
+
+`sin_float32` uses the same arithmetic on the CPU and GPU. It accepts every finite `Float32` angle. Ordinary angles keep the existing Cody-Waite reduction. Large angles use an integer range reduction before the same polynomial. Infinite angles and NaN return NaN.
 
 `degToRad` and `radToDeg` are not here. An `Angle` converts itself.
 
@@ -356,4 +419,10 @@ A function that a GPU kernel calls must not call `std.math.atan` or `atan2`. The
 
 `normalize(value, component)` and `denormalize(value, component)` convert between a number and a stored integer. `component` is a `ComponentType`, such as `UINT8_COMPONENT`. three.js reads it from the typed array.
 
-`SeededRandom(seed)` is three.js's Mulberry32 generator. `next()` returns a number from zero up to one. `float_in(low, high)`, `float_spread(spread)` and `int_in(low, high)` are three.js's `randFloat`, `randFloatSpread` and `randInt`. The same seed gives the same numbers as three.js's `seededRandom`, on every platform.
+`ceil_power_of_two` and `floor_power_of_two` require a positive integer.
+The ceiling raises an error if its result cannot fit in `Int`.
+The floor accepts every positive `Int`, including `Int.MAX`.
+
+`SeededRandom(seed)` is three.js's Mulberry32 generator. `next()` returns a number from zero up to one. `float_in(low, high)`, `float_spread(spread)` and `int_in(low, high)` are three.js's `randFloat`, `randFloatSpread` and `randInt`. The same seed gives the same numbers as three.js's `seededRandom`, on every platform. The core generator and Clearwater share one 32-bit step in `math/random.mojo`.
+
+For finite bounds with `low < high`, `float_in` returns a finite value at least `low` and below `high`. Equal finite bounds return that bound. Each call uses one draw. The conversion handles intervals whose width overflows and clamps rounding at the upper end. `Vector2.random` and `Vector3.random` use this same conversion for each component.

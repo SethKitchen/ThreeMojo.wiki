@@ -22,6 +22,9 @@ three.js has no units. It leaves world units to the application. Here world spac
 | `Velocity` | 1, 0, -1, 0 |
 | `Acceleration` | 1, 0, -2, 0 |
 | `AngularVelocity` | 0, 0, -1, 1 |
+| `Density` | -3, 1, 0, 0 |
+| `Force` | 1, 1, -2, 0 |
+| `Pressure` | -1, 1, -2, 0 |
 
 Angle is a base dimension here. Strict SI treats a radian as dimensionless. The deviation makes degrees-for-radians a compile error.
 
@@ -33,11 +36,37 @@ A `Unit` is a factor to the canonical unit and a symbol.
 |---|---|
 | Length | `METER`, `KILOMETER`, `CENTIMETER`, `MILLIMETER`, `YARD`, `FOOT`, `INCH`, `MILE` |
 | Area | `SQUARE_METER`, `SQUARE_FOOT` |
+| Volume | `CUBIC_METER`, `CUBIC_CENTIMETER` |
 | Mass | `KILOGRAM`, `GRAM`, `POUND` |
+| Density | `KILOGRAM_PER_CUBIC_METER`, `GRAM_PER_CUBIC_CENTIMETER` |
+| Force | `NEWTON`, `POUND_FORCE` |
+| Pressure | `PASCAL`, `MEGAPASCAL`, `GIGAPASCAL` |
+| Moment of inertia | `KILOGRAM_SQUARE_METER` |
 | Duration | `SECOND`, `MILLISECOND`, `MINUTE`, `HOUR` |
 | Angle | `RADIAN`, `DEGREE`, `TURN` |
 | Velocity | `METER_PER_SECOND` |
 | Acceleration | `METER_PER_SECOND_SQUARED` |
+
+`STANDARD_GRAVITY` is 9.80665 meters per second squared. Weight on Earth is mass times that acceleration.
+
+## Light
+
+`units/photometry.mojo`. Light has its own two types, because the luminous intensity is not one of the four dimensions of `Quantity`.
+
+| Type | Meaning | Units |
+|---|---|---|
+| `Illuminance` | Light that falls on a surface | `LUX`, `KILOLUX`, `FOOT_CANDLE` |
+| `Luminance` | Light that a surface sends toward the eye | `NIT` (candela per square meter) |
+
+Each type adds, subtracts and compares with its own type only. A `Float32` scales either type from the left or the right. The ratio of two of the same type is a `Float32`. `diffuse_luminance(e)` gives the luminance of a white diffuse surface under the illuminance `e`: `e / pi`.
+
+```mojo
+var noon = Illuminance(100, KILOLUX)
+noon.to(LUX)                                 # 100000
+diffuse_luminance(noon).to(NIT)              # 31831
+```
+
+A bare `Float32` in place of either type is a compile error. A `Luminance` in place of an `Illuminance` is a compile error too.
 
 ## Use them
 
@@ -60,6 +89,8 @@ turn.value                                # radians
 | `a.scaled(f)`, `-a`, `abs(a)` | Same dimension. |
 | `==`, `<`, `<=`, `>`, `>=` | Same dimension only. |
 
+`abs(a)` clears the sign of the stored value, including negative zero and NaN. It keeps the dimension.
+
 ## Compile errors
 
 ```mojo
@@ -69,7 +100,17 @@ Volume(8.0).sqrt()                           # error: odd exponent
 rotation_z(90.0)                             # error: needs an Angle
 ```
 
-A test suite cannot contain these lines. Each lives in `tests/compile_fail/`, and `make compile-fail` asserts that the compiler rejects every one.
+A test suite cannot contain these lines. Each lives in `tests/compile_fail/`, and `make compile-fail` checks that the compiler rejects every one.
+
+The check first builds a valid control. Each negative case must then produce
+a source error in that case. A missing compiler, missing import, error in a
+dependency, crash or timeout fails the check. A failed build alone is not a
+valid rejection.
+
+Each case has expected error locations and messages in
+`tools/compile_fail_expectations.json`. An unexpected source error also fails.
+Review the case before you update an expectation. Do not accept new errors
+just to make the check pass.
 
 ## Clock
 

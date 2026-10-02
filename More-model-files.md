@@ -182,6 +182,18 @@ The loader refuses these, with a message that names the problem:
 
 `unzip` checks each entry's size and CRC-32. fflate does not check them. `unzip` refuses encrypted entries, other compression methods, ZIP64 archives and archives on more than one disk.
 
+The end record's comment length must reach the archive end. Candidate checks follow the central headers and their local-data ranges. The central directory must end at that record, and its size and file count must agree. Shared directory suffixes are cached so repeated candidates do not scan those records again.
+
+The reader selects the last structurally admissible end record. Two complete layouts can fit the same bytes, so this rule cannot recover the writer's intent. Payload expansion and CRC-32 checks run once after selection. One bounded digital-signature record can follow the directory entries. The reader skips its data without authenticating it.
+
+Names, extra fields and entry comments must fit inside the directory. Local headers and file data must fit before the directory. Invalid UTF-8 in a name becomes replacement characters.
+
+The record layout follows [PKWARE ZIP APPNOTE 6.3.10](https://pkware.cachefly.net/webdocs/casestudies/APPNOTE.TXT), sections 4.3.6 and 4.3.12–13. ZIP64 end records and compressed or encrypted directories remain unsupported.
+
+The writer checks all lengths before it writes output. Names and local padding can use at most 65,535 bytes each. An archive can have at most 65,534 entries. Entry sizes, directory sizes and offsets must not use the reserved ZIP64 values. The complete archive must stay below 4 GiB.
+
+Alignment must be positive. The padding for each entry must fit its field; normal 64-byte USDZ alignment is unchanged. [Issue #415](https://github.com/SethKitchen/ThreeMojo/issues/415).
+
 ## SVG
 
 `loaders/svg.mojo`. `read_svg(path)` reads a Scalable Vector Graphics file into shape paths, one for each element that draws. `loaders/svg_shapes.mojo` turns a shape path into filled shapes and into strokes. three.js: `SVGLoader`, `SVGLoader.createShapes` and `SVGLoader.pointsToStroke`.
@@ -532,6 +544,8 @@ var clip = md2_clip(model, 0, MeshIndex(0))
 | `frames` | Each frame's name, and a position and a normal for each vertex of the geometry. |
 | `animations` | Each animation's name and frames. |
 
+Frame starts follow the declared byte stride, including padding after the vertices.
+
 Positions and normals turn from z up to y up, as in three.js. Each frame is also a morph target of the geometry, named by the frame. The morph targets are whole, not relative.
 
 three.js puts frames in an animation by their names: `run1` to `run6` are the animation `run`. `md2_clip` makes one track for each frame of an animation, at ten frames each second. A track goes to one at the time of its frame, and to zero at the times of the frames next to it. When `loop` is True, a track whose first key is at zero gets one more key at the end, as three.js does.
@@ -547,6 +561,8 @@ The loader refuses these, with a message that names the problem:
 
 - A file that is not `IDP2` version 8, or whose size is not the end in its header. three.js logs these and returns nothing.
 - A file that ends inside a value, and a model with no frames.
+- A zero or negative skin width or height, before dividing texture coordinates.
+- Negative header counts, invalid section offsets or spans, and a frame size too short for its vertex count.
 - A vertex, texture coordinate or normal index that is past its list.
 
 ### Example
@@ -636,6 +652,7 @@ The loader refuses these, with a message that names the problem:
 - A file with no grid, and a grid that is not evenly spaced. three.js throws for these too.
 - A number that is not one. three.js reads it as `NaN`.
 - A table whose largest number is not above zero. three.js divides by zero.
+- A grid whose RGBA element count or temporary Float64 byte count does not fit in `Int`. These counts are checked before allocation.
 
 ### Example
 
@@ -848,6 +865,10 @@ The loader refuses these, with a message that names the problem. three.js throws
 `assets/pdb/fixture.pdb` has atoms, hetero atoms, bonds that repeat, and an element in the name columns. `tests/test_pdb.mojo` compares the geometries and the atoms with three.js 0.180.
 
 ## MDD
+
+The reader checks that declared time and position counts fit in the file
+before it allocates point buffers. An oversized count in a short file
+raises an error without reserving the declared memory.
 
 `loaders/mdd.mojo`. `read_mdd(path)` reads a point cache into morph targets and their times. `mdd_clip` makes the clip that plays them. three.js: `MDDLoader`.
 

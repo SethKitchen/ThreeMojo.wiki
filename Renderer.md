@@ -56,6 +56,28 @@ The two passes are separate because almost nothing a triangle carries applies to
 
 `scene.update()` must run before `prepare` or `render`. The renderer reads world matrices and does not recompute them.
 
+## Preparation memory
+
+One worker emits each draw before it prepares the next draw. Several workers
+hold at most 65,536 prepared vertices across pending draws. A larger draw
+runs on its own. Triangle pieces stay in draw order when the batch is flushed.
+The limit bounds temporary vertex arrays, not the final frame or its assets.
+
+## Reuse shadow maps
+
+`render_into_keeping_shadows` returns the maps drawn by a frame. To reuse them,
+pass the maps to `render_into_reusing_shadows`. Transfer the list with `^` and
+keep the returned list to avoid copying its texels between views:
+
+```mojo
+maps = renderer.render_into_reusing_shadows(target, scene, assets, camera, maps^)
+```
+
+Views can share maps when the lights, casters and visible layers are the same.
+The view's layers filter both lights and casters, including point-light faces.
+Scene cube captures use the same layer mask for their maps and all six faces.
+`render_into_with_shadows` copies a borrowed list so the caller keeps its independent maps.
+
 ## Shading modes
 
 | Mode | A fragment's color is |
@@ -67,6 +89,8 @@ The two passes are separate because almost nothing a triangle carries applies to
 A `NORMALS` or `DEPTH` material writes data under either lit mode. See [Materials](Materials#data-materials).
 
 `set_shading` refuses a mode that is none of the three.
+
+Cube captures keep the renderer's clipping planes, light probe grid, LTC tables, shadow settings, material override and node time. Each face uses its own full viewport and no tone mapping. A probe bake uses only the grid supplied to `scene_cube`, so it does not bake the renderer's grid into itself.
 
 ## Anti-aliasing
 
@@ -83,6 +107,8 @@ Four subsamples holding linear 4, 0, 0, 0 average to a radiance of 1. Encode the
 The depth of an output pixel is the nearest of its four.
 
 ### A size in pixels is scaled with the frame
+
+`scaled` and `resized` keep the draw filter, selected OIT draw, vertex snapping and UV-space mesh selection. They also keep the light probe grid. `resized` draws across its new target, with a full viewport and no scissor test. It keeps the clear flags and the anti-aliasing setting.
 
 A point's `PointsMaterial` size and a line's one-pixel thickness are measured in the pixels of the finished image. The renderer carries a `render_scale`: one usually, and `SUPERSAMPLE` in the renderer `supersampled()` returns. `attenuated_size` converts a point's size with it, and `rasterize_frame` draws each line that many raster pixels wide.
 
@@ -239,6 +265,8 @@ var image = target.resolve(renderer.workers, renderer.tone_curve(), renderer.ton
 
 With more than one worker, the image is cut into horizontal bands. Each band is drawn on its own thread. The result is byte for byte the same as one thread. See [Why the CPU renderer uses bands](Why-the-CPU-renderer-uses-bands).
 
+`prepare` also uses the workers. Each draw's vertices are transformed on one thread. The draw's triangles are then cut into pieces of at most 2,048. The workers emit the pieces in parallel, each into a list of its own. The lists are copied into the frame in draw order, so the corners are the same as on one thread.
+
 The default is one worker. The coverage tool needs probe records in order.
 
 ## Errors
@@ -260,7 +288,7 @@ A mesh the camera's layers or frustum leave out is not checked.
 
 ## Performance
 
-`make bench-scene` times each stage on its own on a sphere of twelve thousand triangles. At 1280 by 720 with 16 workers a frame takes about 6 milliseconds on an Apple M4 Max. The rasterizer is the largest stage. `prepare` is single threaded and takes about half a millisecond. A triangle wholly inside the depth range skips the clipper, and the corner list is sized once per draw.
+`make bench-scene` times each stage on its own on a sphere of twelve thousand triangles. At 1280 by 720 with 16 workers a frame takes about 6 milliseconds on an Apple M4 Max. The rasterizer is the largest stage. `prepare` takes about half a millisecond. A triangle wholly inside the depth range skips the clipper, and the corner list is sized once per draw.
 
 The resolve encodes the clear color once and copies it to every pixel that still holds it. A frame that is mostly background pays for the pixels that are not.
 

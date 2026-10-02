@@ -102,6 +102,8 @@ three.js recomputes a bounding box or sphere that it has cached. Here the bounds
 
 ## Draw range
 
+Range readers clamp the start and count before adding them. Large nonnegative counts stay inside the triangle or vertex stream.
+
 ```mojo
 geometry.set_draw_range(6, 12)     # index entries 6 to 17: triangles 2 to 5
 geometry.set_draw_range(0)         # every slot again: three.js's Infinity
@@ -313,7 +315,9 @@ A profile revolved around the y axis. Each point has `x` out from the axis and `
 
 The normals come from the profile's segments, as in three.js. A corner faces the sum of its two segments' normals, each as long as its segment, made unit length. A longer segment pulls the corner its way. The first point faces the way its segment does.
 
-The last point faces the way its own segment does, and its normal is as long as that segment. three.js does not make it unit length, and this keeps that.
+The last point faces the way its own segment does, and its normal is as long as that segment. three.js does not make it unit length, and this keeps that. The builder refuses a final segment normal whose components cannot fit in `Float32`.
+
+Cylinder and lathe unit normals use a scaled calculation when a direct norm overflows or underflows. Lathe corner normals use the outer endpoint difference when rounded segment differences lose the direction. Ordinary profiles keep their existing arithmetic and order.
 
 A point on the axis is a pole. The half of each cell against it has no area, and three.js keeps it, as this does. `u` runs around and `v` up the profile, one point per equal step. The sweep starts at +z, as the cylinder's does.
 
@@ -356,9 +360,15 @@ By earcut, as three.js cuts it. `shape_geometry` builds the same arrays as three
 
 `triangulate(shape, curve_segments)` returns the points, the triangles and where each contour starts. `extract_points` returns the sampled contours after the checks below.
 
+Area and winding use a shared calculation with coordinates relative to one contour point and sums in doubles. Moving a small shape far from the origin does not change its winding or make its area disappear.
+
 ### What is refused
 
-A hole outside the outline, or inside another hole, is refused. A contour with fewer than three corners, or with no area, is refused too. three.js builds something from each of these and gives no error. The checks change no point, so a shape that passes is built as three.js builds it. An outline that crosses itself is filled in by earcut, as in three.js.
+A hole must lie strictly inside the outline. Its sampled boundary must not cross or touch the outline or another hole. A shared point or a shared edge is refused. A hole inside another hole is refused in either input order. These checks run before triangulation and extrusion.
+
+The checks read every sampled segment, including segments whose corners the area check removes. Inside corners alone do not prove that an edge stays inside a concave outline. Boundary coordinates must be finite. The contact test uses the exact orientation sign of the stored Float32 coordinates, without a distance tolerance. A positive representable gap stays a gap. Curves are checked at the requested sample resolution.
+
+A contour with fewer than three corners, or with no area, is refused too. three.js builds something from each of these and gives no error. The checks change no point, vertex order, index or group. An outline that crosses itself is filled in by earcut, as in three.js.
 
 ## Extrude
 
@@ -516,7 +526,15 @@ var inside = hull.contains_point(Vector3(0, 0, 0))
 | `contains_point(point) -> Bool` | Whether no face can see the point. |
 | `tolerance` | How far outside a face a point must be before the face can see it. |
 
-The hull does its arithmetic in `Float64`, as JavaScript does. The tolerance is three.js's: three times the `Float64` epsilon, times the size of the point set. Coplanar faces are not merged, as in three.js.
+The hull does its arithmetic in `Float64`, as JavaScript does. Both the constructor and `contains_point` accept a `List[SIMD[DType.float64, 4]]` and a `SIMD[DType.float64, 4]`, respectively. These forms use the first three components and ignore the fourth. They do not narrow coordinates to `Float32`. The `Vector3` forms are also available. A query with a nonfinite spatial component returns False.
+
+The tolerance is three.js's: three times the `Float64` epsilon, times the sum of the greatest absolute coordinate on each axis. It uses the original coordinate units. You can change `tolerance` for later containment queries. At subnormal scales, the stored tolerance can round to zero. Zero stays the comparison threshold; the hull does not replace it with a hidden positive threshold.
+
+Extreme coordinates are scaled by an exact power of two before construction. Original point indices stay unchanged. Ordinary coordinates keep the three.js operation order for resolved, normal-range calculations. A nonzero normal whose squared length is subnormal is normalized after scaling.
+
+A range error means that scaling would lose input detail, or that a geometric direction cannot be resolved in `Float64`. A conditioned face must place its own vertices on its plane within the stored tolerance. A zero tolerance can therefore cause a range error for slanted faces. An unresolved plane at zero tolerance also gives a range error. This is different from the error for points on a plane within a positive tolerance.
+
+These checks do not implement exact geometric predicates for every Float64 input. Coplanar faces are not merged, as in three.js.
 
 three.js returns an empty hull for fewer than four points. It returns a flat or broken hull for points on one line or one plane. This port raises in all three cases. `setFromObject` and `intersectRay` are not ported.
 
@@ -555,7 +573,7 @@ var soft = rounded_box(Length(2, METER), Length(1, METER), Length(1, METER))   #
 var pill = rounded_box(Length(1, METER), Length(1, METER), Length(1, METER), 4, Length(0.5, METER))
 ```
 
-A box with rounded edges and corners, centered on the origin: three.js's `RoundedBoxGeometry` addon. `segments` is the number of cells round each edge. `radius` is the radius of the edges. A radius larger than half the shortest side is cut down to that half.
+A box with rounded edges and corners, centered on the origin: three.js's `RoundedBoxGeometry` addon. `segments` is the number of cells round each edge. `radius` is the radius of the edges. A radius larger than half the shortest side is cut down to that half. The extents and radius must be finite.
 
 The builder starts from a unit box with `2 * segments + 1` cells each way on every face. Each vertex gets a normal from the center of that box, pulled half a cell in on each axis. The vertex moves to the corner of a box smaller by the radius, plus the radius along the normal. The middle band of each face stays flat.
 
@@ -668,6 +686,8 @@ The tolerance is a plain number and not a `Length`. It applies to every attribut
 A key is clamped to `KEY_LIMIT`, nine times ten to the eighteenth. JavaScript's `~~` wraps at two to the thirty-first instead. The two differ only for a tolerance far below any real one.
 
 The result is indexed. Its index must hold whole triangles, so a geometry of loose points that is not a multiple of three raises.
+
+Welding keeps the draw range and groups because each triangle keeps its place in the stream. It also keeps the name, user data, type, parameters and stored shapes. Mutable data is copied, so changes to the result leave the source alone.
 
 ### Creased normals
 
@@ -870,12 +890,12 @@ A per-instance `position`, `normal`, `uv` or `tangent` is refused when drawn. Th
 - A capsule needs a positive radius, a length of zero or more, one cap row, three segments around and one row up its side.
 - A lathe needs at least two points, one segment, and a sweep of at most one turn. No point can have a negative `x`, and no two consecutive points can be the same. A profile that turns straight back to the point before raises, because that corner has no normal.
 - A tube needs at least two points, or three when closed, no two consecutive the same, a positive radius and three segments around. A path that returns to the point before the last raises, because that tangent is zero. A path that folds straight back on itself raises, because there is no axis to turn the frame about.
-- A sweep must be positive and at most one turn.
+- A sweep must be finite, positive and at most one turn.
 - A morph target must cover every vertex, three numbers each, and a geometry holds at most eight.
 - Either every morph target carries normals or none does.
 - A morph influence must be a number, and there are eight of them.
 - A shape's contour needs three corners and an area. A contour drawn in a line, or out and back, has neither.
-- A shape's hole must lie inside its outline, and not inside another hole.
+- A shape's hole must lie strictly inside its outline and outside every other hole. Sampled boundaries must not cross or touch.
 - An outline that crosses itself raises, because it has no inside and runs out of ears.
 - An extrusion needs a positive depth, one step and one curve segment. A bevel needs a positive thickness, a size that is not negative, and one band.
 - A text needs the same options as an extrusion and a positive size. Every character needs a glyph, or the font needs a `?` glyph.

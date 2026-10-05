@@ -56,6 +56,15 @@ Quote-aware scanning also reveals code after multiline shader strings. The line 
 
 `make test-coverage-tool` compares native and rewritten Mojo fixtures. It checks leaf manifests, short-circuit order, call counts, exceptions, and raw and reduced traces. It also verifies that both decision outcomes can pass while leaf coverage fails. It also checks recursion, abandoned evaluations, nested callbacks, repeated loop and `elif` decisions, and concurrent tasks.
 
+## Report columns
+
+The text report separates each field with at least one space. Long module
+names and large counts cannot touch the next field. Short fields keep their
+padding. Percentages and measured totals do not change.
+
+Do not read the table by fixed character positions. Tools can use the manifest
+and probe formats described on this page when they need structured records.
+
 ## Rules
 
 - The Makefile's `COVERED` list is every CPU module. `COVERAGE_EXCLUDE` names the GPU modules, `render/gpu.mojo` and `render/gpu_vxgi.mojo`, because a kernel has no `stderr`.
@@ -119,7 +128,17 @@ These names do not change probe IDs or manifest entries. The imported buffer fac
 
 `make test-coverage-tool` checks exact inherited-default line, branch, condition and MC/DC entries. It also checks native versus instrumented output, full default-method probe streams, recursive defaults, exceptions, nested callbacks and collisions with loop line numbers. `tests/test_trait_defaults.mojo` calls all eleven defaults through `ProgramSource` and checks inherited values through the node interpreter. The render-hook suite checks sun and point-light shadows with inherited `NoHooks` defaults.
 
-The loop rewrite still requires a body indented four spaces beyond its `for` header. A two-space loop body can compile before instrumentation and fail after it. [Issue #544](https://github.com/SethKitchen/ThreeMojo/issues/544) tracks this existing parser limit. Ordinary four-space-formatted repository modules do not have this failure. The source checks do not certify other syntax outside the supported rewrite.
+### Loop body indentation
+
+The loop rewrite uses the actual indentation of the first body statement. Blank lines and comments do not set that indentation. Multiline headers and literals retain their original probe line IDs.
+
+Physical lines can end with LF, CRLF or CR. The rewrite keeps literal line-ending bytes and tabs. A missing final newline does not change source identities. This fixes [issue #544](https://github.com/SethKitchen/ThreeMojo/issues/544).
+
+A loop entry probe reports a nonempty sequence before a body can return or raise. For a loop with an `else` clause, the final probe runs at the start of that clause. This preserves the empty outcome when the clause returns or raises. A `break` skips the clause; the entry probe has already reported the nonempty outcome.
+
+The instrumenter rejects inline loop and loop-else bodies. Put each body on a separate indented line. It also rejects a complete loop header without an indented body.
+
+`make test-coverage-tool` compares native and instrumented loops at widths of one, two, three, four and eight spaces, and with mixed block widths. The checks pin line and branch identities and exact loop outcomes. They cover comments, multiline headers and literals, nested loops, `break`, `continue`, `return`, `for`-`else` and exceptions. An `else` header can have spaces or tabs before its colon. This correction leaves the rewrites and manifests of the 761 measured repository modules byte-identical.
 
 ### The capture grows with every statement run
 
@@ -151,11 +170,13 @@ The reporter reads the captures through named pipes, one suite at a time. Other 
 
 CPU test groups use imported source size. Coverage groups use `tools/coverage_shard.py` and `tools/coverage_costs.json`. Probe output can take much longer than compilation. The scheduler puts the longest estimated capture in the group with the lowest total cost. Each group starts its longest captures first.
 
-Ties use the suite path and group number. Every affected suite stays in exactly one group. The six CI groups and the 6000-second budget are unchanged.
+Ties use the suite path and group number. Every affected suite stays in exactly one group. CI uses eight groups and a budget of 9000 seconds a group. The budget is a hang detector, not a target. Hosted runners differ: one took a quarter longer than another on the same group.
 
-The first profile uses [CI run 36903778725](https://github.com/SethKitchen/ThreeMojo/actions/runs/36903778725), from October 1, 2026. Its source commit is `a8f0651a165ffcc64d1b541f35304fda5dfb2e39`. It used Mojo `1.1.0` (`8189361e`) and four capture workers per runner. These costs are estimates, not direct timers.
+The current profile uses [CI run 37256337159](https://github.com/SethKitchen/ThreeMojo/actions/runs/37256337159), from October 5, 2026. Its source commit is `0fb66c60b1cb657be67c92a8284bf503aa38d3ed`. It used Mojo `1.1.0` (`8189361e`) and four capture workers per runner. Each cost is the elapsed time on the capture's completion line.
 
-The artifact ZIP files record completion times with two-second precision. The original groups ran in path order. The first four suites started together. Each completion started the next suite. This reconstructs compile-and-run time. The initial start estimate uses the last affected-selection log, so those first four costs also include Make setup.
+That run used a budget of 6000 seconds, which stopped the captures still in progress. Each of these has 1.25 times its elapsed time, and at least its earlier figure. A suite that was not in that run keeps its figure from the first profile.
+
+The first profile used [CI run 36903778725](https://github.com/SethKitchen/ThreeMojo/actions/runs/36903778725), from October 1, 2026. Its costs are estimates from artifact completion times, at two-second precision.
 
 A new suite gets a source-size estimate. The scheduler uses the median measured seconds per imported byte among the selected known suites. If none are known, it uses one second per 10000 bytes. The estimate is at least one second.
 

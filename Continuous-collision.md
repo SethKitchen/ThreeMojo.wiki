@@ -1,6 +1,6 @@
-# Sphere and static-mesh continuous collision
+# Continuous collision
 
-Use `SPHERE_MESH_CCD` to prevent a supported sphere or rotation-locked capsule from passing through a static triangle during a step. The mode is opt-in. The default `DISCRETE` mode keeps the previous solver behavior.
+Use `SPHERE_MESH_CCD` to prevent a supported moving body from passing through a static triangle during a step. The supported bodies are dynamic spheres and capsules, turning or not, dynamic boxes and hulls that cannot turn, and kinematic spheres. The mode also prevents moving spheres and rotation-locked capsules from passing through each other. The mode is opt-in. The default `DISCRETE` mode keeps the previous solver behavior. The mode name is older than the wider support, and it is kept for compatibility.
 
 ```mojo
 from extensions.physics.ccd import SPHERE_MESH_CCD
@@ -13,17 +13,27 @@ The CARLA compatibility module `extensions.carla.physics.world` exports the same
 
 ## Supported worlds
 
-An enabled collider must be a dynamic sphere, a rotation-locked dynamic capsule or a motionless static triangle mesh. Each sphere or capsule must have zero shape offset and zero mass-center offset. A sphere's inverse inertia must be symmetric and positive definite, and the sphere can spin.
+An enabled collider must be a dynamic sphere or capsule, a dynamic box or hull that cannot turn, a kinematic sphere or a static mesh. A static mesh must not move. A dynamic shape can sit off its body's origin and its mass center, by at most 10000 meters. A sphere's inverse inertia must be symmetric and positive definite, and the sphere can spin.
 
 The tensor can be anisotropic. Each pair of mirrored off-diagonal elements must be exactly equal. A tensor computed as `R M Rᵀ` in Float32 can round each pair differently. Set each pair to its mean before you give the tensor to the body.
 
-A capsule's inverse inertia must be zero in every element, and its angular velocity and angular push must be zero. A capsule then only translates, as a character or walker body does. Its half height must be finite and at most 10000 meters. Materials keep the existing friction mixing, restitution mixing and bounce threshold.
+A capsule whose inverse inertia is zero in every element cannot turn. Its angular velocity and angular push must then be zero, and it only translates, as a character or walker body does. Any other capsule turns, and its inverse inertia must be symmetric and positive definite. A capsule's half height must be finite and at most 10000 meters. Materials keep the existing friction mixing, restitution mixing and bounce threshold.
 
-A body's reachable region must not overlap another moving body's reachable region, including the contact margin. A capsule's region uses a bounding sphere around its actual world-space segment. The radius includes an outward-rounded length of the Float32-rotated half axis. The same bound selects swept mesh candidates. This includes stretch from accepted near-unit rotations and rotation roundoff.
+Each moving body has a reachable region: a ball around its start position, including the contact margin. A capsule's region uses a bounding sphere around its actual world-space segment. The radius includes an outward-rounded length of the Float32-rotated half axis. The exact sweeps use the same shape bound to select mesh candidates. This includes stretch from accepted near-unit rotations and rotation roundoff.
 
-The bound uses the sphere's total translational and rotational energy after the force update. The rotational energy uses the inertia tensor at the sphere's orientation at the start of the step. It also includes split-correction travel. This conservative check covers friction that transfers spin into translation and any number of static-mesh rebounds. A step that cannot establish separation raises an error. It does not silently use discrete moving-body contacts.
+The bound uses the body's total translational and rotational energy after the force update. The rotational energy uses the inertia tensor at the sphere's orientation at the start of the step. It also includes split-correction travel. This conservative bound covers friction that transfers spin into translation and any number of static-mesh rebounds.
 
-The mode refuses colliding boxes, convex hulls, capsules that can rotate, kinematic bodies, static primitives, offset spheres and interacting moving bodies. General convex, rotating-capsule, rotating-offset and moving-pair CCD remain unsupported. This feature does not turn a box chassis into a continuous collider. A capsule walker is supported only with its rotation locked.
+Moving bodies whose reachable regions overlap form a group. An impact can give one member the energy of every other member. So each member of a group reaches as far as the whole group's energy can take it. Groups grow until no two groups overlap. A group of spheres is swept together; see [Moving sphere pairs](#moving-sphere-pairs). A body alone keeps its own bound and its own sweep.
+
+A group can hold centered spheres and centered capsules that cannot turn. A turning body must be alone in its group; see [Turning bodies](#turning-bodies). The mode never silently uses discrete contacts for moving bodies that it cannot sweep.
+
+A kinematic sphere follows its set velocity and takes no impulse. It must have no spin and no angular push. It passes through static meshes and other kinematic bodies, as in the discrete mode. It strikes a dynamic sphere as a body of infinite mass, and its pose stays the one that its velocity gives.
+
+In a kinematic sphere's frame, an impact cannot add energy. So each impact with a kinematic sphere raises a dynamic member's speed by at most twice the kinematic speed. The group's reach bound adds that much for each impact that the impact limit allows its dynamic members. A fast kinematic sphere can therefore join many bodies into one group.
+
+A dynamic sphere that a kinematic sphere drives into a static mesh has no impulse that can open both contacts. The step then raises an error and rolls back.
+
+The mode refuses boxes and hulls that can turn, kinematic capsules, kinematic shapes off their body or mass center, spinning kinematic spheres and static primitives. It also refuses a turning body, box or hull that can reach another moving body. Rotating convex CCD remains unsupported, so a turning box chassis is not a continuous collider.
 
 A body with `collides = False` stays outside collision handling. Its forces and motion still follow the original integration rules. It must still have valid finite state. Turning collisions back on restores the same support checks on the next step.
 
@@ -56,6 +66,57 @@ Initial front-side overlaps keep the existing contact solver and pose-only split
 CCD rejects initial backface contacts, including a sphere that already overlaps the back of the face. It does not catch a sphere that starts behind a triangle and crosses toward its front during that segment. This one-sided rule also applies to edge and vertex candidates. A capsule is behind the face only when both segment endpoints start behind it. Reversing the endpoints does not change admission. A segment that starts partly in front keeps the existing overlap and split-correction response.
 
 The opt-in mode corrects the tunneling example in [issue 292](https://github.com/SethKitchen/ThreeMojo/issues/292), recorded against the port at `af6c253`. The test uses radius 0.1 m, initial z 0.15 m, velocity -30 m/s and step 0.01 s. The sphere now stops at z = 0.1 m on a plastic horizontal mesh. Discrete mode still reaches z = -0.15 m. This is a correction to the port's own solver. It does not claim an identical CARLA trajectory.
+
+## Moving sphere pairs
+
+The members of a group move together in time order. Each pass finds the earliest impact of any member with a static triangle or another member. It moves every member to that time and applies that one impulse. Then it sweeps the remaining time again.
+
+A pair's sweep uses their relative motion and their summed radius. Each member is a segment: a capsule's axis, or a sphere's center. The sweep tests each end of one segment against the other segment, as a cylinder and two end caps. It also tests the two interiors across the plane that both axes span. It is exact for shapes that only translate, as spheres and rotation-locked capsules do between impacts. Equal times keep the lower member first, then a triangle before another member, then the lower other member.
+
+A pair impact uses the normal between the two closest points. The normal impulse uses both inverse masses and the pair's restitution and bounce threshold. A Coulomb friction impulse then acts at the contact. It uses each sphere's world inverse inertia at its orientation at the start of the step. The normal response with restitution between zero and one cannot add kinetic energy. Friction that at most stops the slip cannot add it either.
+
+A body that falls onto a resting stack makes a cascade: several impacts at one instant. A plastic cascade only halves the speeds each round, so it would never end. A second impact at the same instant therefore settles the cascade. It finds every contact that touches at that instant, including pairs and member triangles. It solves their normal impulses together as one plastic contact problem. The solver tries active sets in one fixed order, so the result is deterministic.
+
+Settled impulses are plastic and frictionless, and they cannot add kinetic energy. A bouncing impact in a cascade stays sequential, so an elastic stack still bounces. After twice as many impacts as the group has members, the rest of a cascade settles plastically.
+
+The settling refuses more than ten simultaneous contacts. It also refuses a set of contacts that no impulse can open. Each refusal rolls the step back.
+
+Each impact counts against `ccd_max_impacts` for every body that it moves. A settled contact counts in the same way.
+
+Fast contacts between two moving spheres within the contact margin use their relative velocity. A pair closing faster than the margin per step goes to the sweep. A slower pair keeps the existing speculative contact. Against a static mesh, the relative velocity is the body's own velocity, as before.
+
+## Turning bodies
+
+A turning body is a dynamic capsule that can turn, or a dynamic shape that sits off its body's origin or its mass center. Its shape does not move in a straight line, so it does not take the exact sweep. It advances in sub-steps instead, and a bound certifies each one.
+
+Each sub-step lasts as long as every nearby triangle stays clear of the body's true path:
+
+- The shape is its segment, a capsule's axis or a sphere's center, grown by its radius.
+- For each triangle, the face plane or one of its three edge side planes separates the segment most. The bound uses that plane.
+- The segment's ends move in straight lines at their present velocities. The true rigid path stays within |ω|² r t² / 2 of those straight lines. Here r is the larger distance of an end from the spin axis through the mass center.
+- The plane's distance to the straight-line ends, less that term, must stay above the radius less a tolerance of 1/1024 of the radius.
+
+A capsule that slides or spins about its own axis on a floor does not approach it, so its sub-steps stay long. A shape that already overlaps a triangle can deepen by the tolerance at most.
+
+A triangle that the shape touches within the tolerance, at a point that closes on it, takes a rigid impulse at that point. The impulse uses restitution, Coulomb friction and the world inverse inertia at the step's start orientation, which the reach bound also uses. A friction impulse can turn the body and close the contact again. A further normal impulse then opens it to zero closing speed. That impulse cannot add kinetic energy.
+
+The mass center moves at a constant velocity and the body turns at a constant spin between impacts. The pose turns exactly by |ω| t about ω. A turning body always takes its pose and spin from this sweep, and the integrator's torque-free precession resumes on the next step.
+
+The reach bound of a turning body adds |ω| times its farthest segment end from the mass center. |ω| is bounded by its energy, its mass and the trace of its inverse inertia.
+
+Each turning sweep queries triangles for its current velocity, spin and remaining time. The query starts at the current mass center and includes the whole shape and contact margin. After an impact changes velocity or spin, it queries again. Candidate triangles are sorted by insertion order before contact selection.
+
+`ccd_max_substeps` limits the sub-steps of each turning body in each step. The default is 256, and valid limits are 1 through 65536. Exhausting it, or the impact limit, rolls the step back. A shape that turns quickly near a surface, for example a lying capsule spun about the vertical, needs many sub-steps.
+
+## Boxes and hulls
+
+A box or hull whose inverse inertia is zero in every element, with no spin and no spin push, only translates. It is swept exactly against static triangles by the separating-axis test over time. Its shape can sit off its body's origin.
+
+The solid and a triangle overlap exactly when their projections overlap on every candidate axis. These are the solid's face normals, the triangle's normal, and the cross product of each solid edge with each triangle edge. Along each axis the solid's interval moves linearly. So the two overlap along that axis during one interval of time.
+
+The first contact is the latest entry over all axes, when it comes before the earliest exit. Its normal is the axis that entered last. An axis along which the solid does not move separates it for the whole step, even when the two only touch. So a face or edge that slides along a triangle with zero clearance takes no impulse. A solid that already touches or overlaps a triangle uses the axis of least overlap instead. So a box that rests on a floor and slides does not close on it, and takes no impulse.
+
+The mesh stays one-sided: a triangle that the solid starts wholly behind does not catch it. An impact is a linear impulse with restitution and Coulomb friction. A box or hull must be alone in its group. Its reach bound uses its farthest corner, which also sets its radius-relative precision limits.
 
 ## Tessellated-floor limitation
 
@@ -109,13 +170,13 @@ Very thin triangles, excessive travel, coarse world coordinates and unsupported 
 
 ## Ordering, limits and rollback
 
-Triangle ties retain triangle insertion order. Equal feature times retain face order, then edge and vertex order. Spheres are processed in body insertion order. Their independent swept events are stably sorted by time, with body order breaking equal times. Initial discrete-solver reports precede swept reports. Each report still supplies equal and opposite normal-impulse events.
+Triangle ties retain triangle insertion order. Equal feature times retain face order, then edge and vertex order. Bodies alone are processed in body insertion order, then groups in the order of their lowest member. All swept events are stably sorted by time, with that order breaking equal times. Initial discrete-solver reports precede swept reports. Each report still supplies equal and opposite normal-impulse events.
 
 `contact_count` includes initial contact points and each swept impact. `events` is replaced after a successful step. The mode does not promise bitwise equality across compiler versions, architectures or floating-point contraction modes. A rounded edge-to-cap tangency can add a small later impulse and change the capsule impact count.
 
-`ccd_max_impacts` defaults to 16 per sphere per step. Valid limits are 1 through 1024. The loop does not discard remaining time, freeze a body or continue through a surface after exhaustion. It raises an error.
+`ccd_max_impacts` defaults to 16 per body per step. Valid limits are 1 through 1024. The loop does not discard remaining time, freeze a body or continue through a surface after exhaustion. It raises an error.
 
-A failed CCD step restores body positions, rotations, velocities, forces, torques, split state, previous contact count, previous events, primitive order and mesh dirty state. A failed step does not consume pending forces. A mesh index allocated during an unsuccessful rebuild can remain in memory.
+A failed CCD step restores body positions, rotations, velocities, forces, torques, split state, previous contact count, previous events, primitive order and mesh dirty state. A failed step does not consume pending forces. This applies to every supported shape. Tests check the complete restored state after an impact-limit, sub-step-limit or support failure for spheres, capsules, boxes, hulls and turning capsules. For boxes, hulls and turning capsules, a retried step also matches a world that never failed, bit for bit. A mesh index allocated during an unsuccessful rebuild can remain in memory.
 
 Restoring the dirty flag preserves ray-query behavior. The next successful step rebuilds that contact index. A validated CCD index can remain valid after rollback because the immutable triangle snapshot did not change. Tests cover equal-distance mesh ownership before and after failure.
 
@@ -133,15 +194,22 @@ Swept query bounds use Float64. Each endpoint addition and radius expansion roun
 
 The two separation checks query the complete reachable region, including the contact margin. They still perform the original domain check on each candidate. The second check uses post-solver velocity, spin and split correction. No early hit can skip another candidate's required refusal.
 
-The cached geometry check is O(1). Live-body validation is O(B) for B bodies. Moving-sphere separation still costs O(B²), plus tree visits and candidate checks. For S moving spheres, T triangles and impact limit I, worst-case swept work remains O(S T (I + 1)). Overlapping triangle bounds can defeat pruning.
+The cached geometry check is O(1). Live-body validation is O(B) for B bodies. Moving-body grouping costs O(B²) for each round in which groups grow, and there are at most B rounds. It adds tree visits and candidate checks.
+
+A centered sphere or centered capsule that cannot turn does O(T (I + 1)) swept work for T triangle candidates and impact limit I. In a group of G members, each pass sweeps every member against its triangle candidates and every pair once, which is O(G T + G²). Each pass, settling included, ends the step or charges an impact to a dynamic member. So a group makes at most G I + 1 passes. A settled cascade of C contacts tries at most 2^C active sets, and C is at most ten. Overlapping triangle bounds can defeat pruning.
+
+A turning sweep also tests its candidates at each conservative-advancement sub-step. Its sub-step and impact limits bound that work. It queries and sorts the candidates at the start and after each impact.
 
 Rollback storage still scales with mutable body state and reports. Initial discrete contacts and rays retain the existing octree.
 
-The [acceleration report](https://github.com/SethKitchen/ThreeMojo/blob/main/docs/validation/continuous-collision-636.md) reports complete steps, build cost, retained memory, requested allocations, small scenes and worst-overlap controls. It reuses the original 2048, 8192 and 32768 triangle workloads. These are synthetic sphere probes. Measured improvement does not establish universal real-time capacity. Ray costs and cold index construction remain additional concerns.
+The [acceleration report](https://github.com/SethKitchen/ThreeMojo/blob/main/docs/validation/continuous-collision-636.md) reports complete steps, build cost, retained memory, requested allocations, small scenes and worst-overlap controls. It reuses the original 2048, 8192 and 32768 triangle workloads. These are synthetic sphere probes. Measured improvement does not establish universal real-time capacity.
+
+The [interacting-sphere report](https://github.com/SethKitchen/ThreeMojo/blob/main/docs/validation/ccd-pairs-635.md) times head-on pairs, chains and struck stacks, 64 groups each, and a rolled-back step. Each check runs outside the timing. On those scenes a CCD step costs about 1.5 to 17 discrete steps. Ray costs and cold index construction remain additional concerns.
 
 `bench/physics_ccd_bench.mojo` times the steps.
 `bench/physics_ccd_index_bench.mojo` times the triangle index.
+`bench/physics_ccd_walker_bench.mojo` times rotation-locked capsule walkers and spinning anisotropic spheres on a terrain, with 1 and 64 bodies on 2,048 and 8,192 triangles. After every timed step, outside the timing, it checks each body for a terrain event, an independent clearance and the local terrain height. See [the walker report](https://github.com/SethKitchen/ThreeMojo/blob/main/docs/validation/ccd-walker-728.md).
 
-Tests include the original tunneling example, a radius/speed/step/restitution family, edge and vertex formulas, grazing controls and multiple rebounds. Other controls cover friction, spin energy, late-impact orientation, deterministic ordering, mode changes, ghosts, numeric refusals and rollback. Twenty-three reference hits use a separate 70-digit Decimal nearest-triangle-distance search and time bisection. Ordinary discrete physics suites remain part of qualification.
+Tests include the original tunneling example, a radius/speed/step/restitution family, edge and vertex formulas, grazing controls and multiple rebounds. Other controls cover friction, spin energy, late-impact orientation, deterministic ordering, mode changes, ghosts, numeric refusals and rollback. Boxes and hulls have hand-derived grazing and energy controls with restitution 0 and 1 and with friction. Every supported shape has mode-change and ghost controls. Twenty-three reference hits use a separate 70-digit Decimal nearest-triangle-distance search and time bisection. Ordinary discrete physics suites remain part of qualification.
 
-General shapes and moving-pair CCD remain separate work in [issue 635](https://github.com/SethKitchen/ThreeMojo/issues/635). The immutable-mesh acceleration in [issue 636](https://github.com/SethKitchen/ThreeMojo/issues/636) does not provide the mutable primitive ownership API in [issue 633](https://github.com/SethKitchen/ThreeMojo/issues/633).
+[Issue 635](https://github.com/SethKitchen/ThreeMojo/issues/635) still tracks the remaining refusals. These are boxes and hulls that turn, such as a vehicle chassis, and moving meshes. They also include kinematic shapes other than spheres and static primitives. Boxes, hulls and turning bodies that can reach another moving body are also refused. It also tracks representative vehicle and interacting-body benchmarks. The immutable-mesh acceleration in [issue 636](https://github.com/SethKitchen/ThreeMojo/issues/636) does not provide the mutable primitive ownership API in [issue 633](https://github.com/SethKitchen/ThreeMojo/issues/633).

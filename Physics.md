@@ -75,7 +75,7 @@ Tests compare cubes, cuboids, spheres, capsules and tetrahedra with independent 
 
 A caller can use `RigidBody.add_force` and `apply_impulse` without a CARLA actor. `PhysicsWorld.step` consumes forces for one step. A controller must apply its force before each step. `CarlaPhysics.tick` retains external forces across its substeps and rebuilds vehicle forces per substep.
 
-Gravity, buoyancy, wind, muscles or game forces can use this boundary. This extraction adds no force-dispatch framework. Joint constraints remain separate work. The opt-in [sphere/static-mesh continuous mode](Continuous-collision) has an explicit support and precision boundary. Moving-ground tire coupling is described in [CARLA physics](CARLA-physics#moving-supports).
+Gravity, buoyancy, wind, muscles or game forces can use this boundary. This extraction adds no force-dispatch framework. Joint constraints remain separate work. The opt-in [continuous collision mode](Continuous-collision) has an explicit support and precision boundary. Moving-ground tire coupling is described in [CARLA physics](CARLA-physics#moving-supports).
 
 ## Free rotational integration
 
@@ -111,7 +111,7 @@ A disabled body still occupies its body slot. CARLA parks destroyed actors with 
 
 Convex edge contacts compare differences between support projections. A maximum support vertex stays selected after a large world translation. Contact coordinates still have Float32 resolution. Tests move crossed edges by positive and negative 10 km offsets along each contact axis. Their 3 mm point and depth tolerance allows about three Float32 coordinate steps at 10 km.
 
-These tests do not prove contact accuracy at arbitrary world coordinates. Body positions and contact points still use Float32. A precision-preserving public quantity contract is tracked in [#333](https://github.com/SethKitchen/ThreeMojo/issues/333); a world-origin policy remains a separate design choice.
+These tests do not prove contact accuracy at arbitrary world coordinates. Body positions and contact points still use Float32. A precision-preserving public quantity contract is tracked in [#333](https://github.com/SethKitchen/ThreeMojo/issues/333). The candidate scan is [the quantity inventory](https://github.com/SethKitchen/ThreeMojo/blob/main/docs/validation/carla-quantity-inventory-333.md). A world-origin policy remains a separate design choice.
 
 Material mixing widens the friction product before its square root. This keeps a representable geometric mean finite across the accepted Float32 coefficient range. It does not establish a calibrated material model.
 
@@ -127,4 +127,4 @@ The production sweep and existing world ray path stay unchanged. [Owned query sn
 
 ## Continuous collision
 
-The opt-in [sphere/static-mesh sweep](Continuous-collision) handles fast, centered dynamic spheres and rotation-locked capsules against one-sided static triangles. It supports multiple impacts and transactional failure. Other shapes and interacting moving bodies are refused. The default discrete mode keeps its previous behavior. Read the support, precision and performance limits before use.
+The opt-in [continuous collision mode](Continuous-collision) handles fast dynamic spheres, capsules, and boxes and hulls that cannot turn, against one-sided static triangles. It also sweeps moving spheres and rotation-locked capsules against each other. It supports multiple impacts and transactional failure. Turning boxes and hulls, moving meshes and other unsupported cases are refused. The default discrete mode keeps its previous behavior. Read the support, precision and performance limits before use.

@@ -59,7 +59,7 @@ Vertebral bodies use flat endplates at the authored lower and upper y coordinate
 
 An edited C2 through C7 body must be tall enough to contain the authored articular pillar diameter. `head_bone_field` refuses a shorter body. Equality is permitted: the pillar becomes one rounded station, with coincident segment endpoints. The canonical dimensions keep their existing pillar radius.
 
-The vault is a thin dome of bone about seven millimeters thick. The face is one solid with the orbits and the nasal opening cut out. The mandible is a U of bone with a ramus and a condyle on each side. The condyles sit in front of the ear canals. The occipital condyles sit on the atlas.
+The vault is a thin dome of bone about seven millimeters thick. The face is one solid with the orbits and the nasal opening cut out. The mandible is a U of bone with a ramus and a condyle on each side. An alveolar arch on the crest of its body holds the lower teeth, as the maxilla's arch holds the upper teeth. The condyles sit in front of the ear canals. The occipital condyles sit on the atlas.
 
 ## Joint tissues and cartilages
 
@@ -106,7 +106,7 @@ The face is a scan. The skin of the head is the mean head of the ICT Face Model 
 
 The skin's mesh is the scan's own mesh, not a mesh extracted from the field. Each vertex that the field's surface does not pass through is walked onto it. The mouth's and the eyes' sockets are drawn inside. Below the seam on the neck, 56.5 cm on the template, the skin is meshed by narrow-band surface nets, in `extensions/humanoid/skeleton/surface_nets.mojo`. The two meshes lie on one surface and overlap by a few millimeters. `add_body` joins the body's skin to the scan at the same seam.
 
-`tools/ict_face_model.py` converts the model's OBJ files into `assets/face/ict_face.bin`. `FaceModel` reads it. The file keeps the mean head, its mesh, sixty identity modes and fifty-seven expressions, with the left and the right side apart. `FaceModel` reads only what you ask for, so a head that needs no expression loads in a few milliseconds.
+`tools/ict_face_model.mojo` converts the model's OBJ files into `assets/face/ict_face.bin`. `FaceModel` reads it. The file keeps the mean head, its mesh, sixty identity modes and fifty-seven expressions, with the left and the right side apart. `FaceModel` reads only what you ask for, so a head that needs no expression loads in a few milliseconds.
 
 | Function | Returns |
 |---|---|
@@ -247,7 +247,7 @@ A `HairStyle` says how the hair is cut and laid. Pass the same style to `add_gro
 | `BOB` | Parted down the middle and cut level at the jaw. |
 | `PIXIE` | Cropped short, 3 to 6.5 cm, and combed forward and down. |
 
-An artist groomed `LAYERED` and `MOHAWK`. `tools/hair_style.py` converts their TressFX files into `assets/hair/`.
+An artist groomed `LAYERED` and `MOHAWK`. `tools/hair_style.mojo` converts their TressFX files into `assets/hair/`.
 
 The groom designs the other ten on its own guides. Each guide grows from a root on the scalp's hair:
 

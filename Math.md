@@ -141,6 +141,12 @@ overflow, underflow or cancel. The ordinary-range screen bounds all determinant
 products, including cancellation inside cofactors. Nonfinite inputs retain
 the previous propagation behavior.
 
+A kernel for an Apple GPU cannot use the fallback, because Apple GPUs have no Float64. It uses `_inverse_scaled_float32` instead. That function picks a power of two for each column and each row from the entries' exponents, before it changes any entry. It divides each entry by its two powers once, in steps using normal power-of-two factors. The division is exact unless the scaled entry is subnormal.
+
+It inverts the result by Gauss-Jordan elimination with partial pivoting, then multiplies the powers back. That is exact unless an inverse entry leaves the normal range.
+
+The function decides singularity by a zero pivot. So a matrix within rounding of singular can go either way, where the fallback is exact. An Apple GPU flushes subnormal values to zero, so an inverse entry below the normal range reads zero there.
+
 The singular contracts stay the same: `Matrix2.inverse` raises, and `Matrix3`
 and `Matrix4` invert to zeros. An inverse entry outside the Float32 range
 becomes signed infinity. It does not make the matrix singular.
@@ -554,13 +560,14 @@ integer residual stays below a 53-bit divisor. Each shift is at most ten bits,
 so the intermediate fits UInt64. There are at most 205 shifts. The final exact
 remainder fits the input binary64 lattice, including subnormal values.
 
-`tools/reference_remainders.py` decodes inputs to exact Python fractions. It
+`tools/reference_remainders.mojo` decodes inputs to exact fractions. It
 uses rational floor division and rounds directly to the target format. The
 saved controls cover every finite exponent field, both signs, subnormals,
-exact multiples, representable neighbors, and seeded random pairs. Run
-`python3 tools/reference_remainders.py --check` to check the controls. Use
-`--write` only for an intentional fixture change. The native suite compares
-bits, without a tolerance.
+exact multiples, representable neighbors, and seeded random pairs.
+`tests/test_reference_remainders_tool.mojo` checks the controls. Run
+`mojo run -I . tools/reference_remainders.mojo --write` only for an
+intentional fixture change. The native suite compares bits, without a
+tolerance.
 
 `bench/periodic_remainder_bench.mojo` times ordinary calls and hard finite inputs.
 
@@ -598,8 +605,8 @@ It tests both signs in nine exponent bands, from 13 through 126.
 Each target has two adjacent Float32 values below it and two above it.
 The 72 targets give 288 positive cases and 576 signed sine checks.
 
-`tools/reference_sine_phases.py` constructs the targets with Python Decimal.
-It computes pi with Machin's convergent arctangent series.
+`tools/reference_sine_phases.mojo` constructs the targets in exact binary
+fixed point. It computes pi with Machin's convergent arctangent series.
 An integer binary search selects the neighbors from exact Float32 values.
 A full-turn reduction and Taylor series compute each reference sine.
 
@@ -607,7 +614,7 @@ The generator rounds references directly to Float32 with ties-to-even.
 It checks that 140-digit and 200-digit calculations give the same fixtures.
 It does not import the shared sine or its reduction constants.
 
-Run `python3 tools/reference_sine_phases.py --check` to check the saved fixtures.
+Run `mojo run -I . tools/reference_sine_phases.mojo --check` to check the saved fixtures.
 Use `--write` to replace the generated block after an intentional fixture change.
 
 The CPU test checks the nearest quadrant, the reduced remainder, and the sine.

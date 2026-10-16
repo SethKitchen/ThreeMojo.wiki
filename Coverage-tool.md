@@ -67,7 +67,7 @@ and probe formats described on this page when they need structured records.
 
 ## Rules
 
-- The Makefile's `COVERED` list is every CPU module. `COVERAGE_EXCLUDE` names the GPU modules, `render/gpu.mojo` and `render/gpu_vxgi.mojo`, because a kernel has no `stderr`.
+- The Makefile's `COVERED` list is every CPU module. `COVERAGE_EXCLUDE` names the GPU modules, `render/gpu.mojo`, `render/gpu_vxgi.mojo` and `extensions/water/gpu.mojo`, because a kernel has no `stderr`.
 - `# pragma: no branch` opts one decision out. Use it only when the other outcome is provably unreachable.
 - Probes cannot reach compile-time code, and the instrumenter recognizes `def` and `async def` only.
 - The tool does not measure itself.
@@ -97,7 +97,9 @@ A pure truth test does not make every payload lifecycle safe. An operator that r
 
 It keeps move-only values with trivial moves, including values with a custom destructor. For implicitly copyable values, it requires both trivial copying and trivial destruction. Standard `String` and its standard `Optional` wrappers retain the fixed standard-value path. A user-defined wrapper around `String` does not get that exception.
 
-Supported custom `Boolable` operands go into a recording proxy. The native operators convert the proxy at the same points as the operand:
+Atomic custom operands directly under `not` use immediate truth observation. Retained values are borrowed; temporaries convert in place. The native `not` remains unchanged. Parentheses preserve this context, but `and` and `or` stop it.
+
+Other admitted custom operands retain the recording-proxy path. This preserves the existing 13 positive expression-tree controls, but does not prove arbitrary identity-sensitive selection:
 
 - A temporary operand moves into a proxy that owns it. The proxy type has no operand origin, so two temporaries of one type give one proxy type. This move is bitwise, so it runs no source code.
 - A temporary operand with a user-defined move constructor does not move. The probe converts it once in place, records it and returns its `Bool`. `not` also converts a temporary once at that point, and then destroys it.
@@ -126,14 +128,20 @@ Do not omit the source or its obligations to bypass these limits.
 
 #### Why the one-type refusals are necessary
 
-The native operator converts the left operand first. Then it copies or moves the operand only if it selects the operand. A probe cannot do the same:
+The native operator converts the left operand first. Then it copies or moves the operand only if it selects the operand. The current proxy path cannot reproduce every such case:
 
 - A probe can see a conversion only through a proxy. Mojo makes the proxy when it evaluates the operand, before the conversion.
 - An owning proxy must move or copy the operand into itself at that time. This runs the source code before the conversion, and also when the operator does not select the operand.
 - A borrowing proxy cannot move the operand out later. The caller still owns it and destroys it.
 - Mojo copies a retained operand only if a later statement uses it. Otherwise it moves the operand. Two programs can have the same decision line and differ only in a later statement. The probes of that line are the same in both programs. They cannot make a copy in one program and a move in the other.
 
-A right operand does not have this problem. The native operator selects it when it evaluates it, before any conversion. An owned argument gets the same copy or move at the same point. A left operand with a bitwise copy, move and destruction also does not have this problem, because those operations run no source code.
+A right operand avoids the left-selection timing problem, but an additional proxy move can still change its identity. The native operator selects it when it evaluates it, before any conversion. An owned argument gets the same copy or move at the same point. A bitwise copy or move runs no source code, but can still change the identity observed by `__bool__`. The existing owning-proxy selection path therefore has a known identity-sensitive limitation.
+
+#### Known identity-sensitive selection limitation
+
+The atomic-negation repair does not repair a custom object selected by `and` or `or`. An address-sensitive temporary under `not (a or b)` still exposes the owning-proxy move. Both retained-copy and temporary-move failure witnesses remain recorded. This is a known defect, not a proof that Mojo cannot support the behavior.
+
+Restoring the existing positive controls does not complete arbitrary custom truth support in issue #560. A type-preserving selection lowering is being investigated separately. It must preserve native copy, move, last-use and destructor behavior before admission. The full condition denominator and existing mixed-merge refusals remain unchanged.
 
 #### Why mixed custom operators are refused
 
@@ -333,6 +341,22 @@ See [Benchmarks](Benchmarks#pmrem-and-the-coverage-run) for the numbers.
 
 A `Bool` loop flag read after nested loops hangs the Mojo compiler. The instrumenter emits an `Int` counter instead. See [The Mojo compiler hang](The-Mojo-compiler-hang).
 
+### Compile-time name tests
+
+The operator check must not call `startswith` or `find` at compile time. Pinned Mojo 1.1.0 can deadlock a build that evaluates these methods at compile time. The compiler then waits on a semaphore and uses no CPU. The build does not fail and does not stop. The capture reports "waiting for probes (compile/startup)" until the shard budget stops it.
+
+The instrumented `materials/nodes.mojo` caused this deadlock in `test_glsl614_reference_refusals`. One operator in that module, `flag or mask.reduce_or()`, joins a `Bool` and a `SIMD[DType.bool, 1]`. Its check got to the reflected-name tests and their `startswith` calls. With one compiler thread, the build did not stop in 900 seconds. Without that one check, the build took 45 seconds.
+
+The deadlock depends on the build. A different instrumented form of the same module can build, so a passing build does not prove that a helper is safe.
+
+The runtime obeys these rules:
+
+- `node` answers the fixed scalar types by type identity before it reflects names. These types are `Bool`, `SIMD[DType.bool, 1]`, `Int` and `String`. The pure-type branch gives the same answer for them.
+- `_starts` and `_bracket` compare bytes. They give the results of `startswith` and `find`. The compile-time helpers use them, not the methods.
+- The `Bool` identity check stays first in `node`.
+
+`make test-coverage-tool` checks these rules. `check_coverage_grouping.py` fails if a compile-time helper of `node` calls `startswith` or `find`. It compares `_starts` and `_bracket` with `startswith` and `find` on 272 name pairs. It also builds a fixture of mixed pure operators with one compiler thread. The build must stop in 120 seconds, and the native and instrumented output must agree.
+
 ## Capture storage
 
 The Makefile reduces each suite's stderr as it arrives, and compresses what is left. The report reads two things: the set of distinct probe payloads, and each decision's distinct MC/DC evaluations. A probe in a loop repeats both millions of times. `tools/coverage_io.py`'s `Reducer` keeps each payload once, as a `COVLINE:` record, and each distinct complete `COVEVAL2` record once.
@@ -345,7 +369,7 @@ The reporter reads the captures through named pipes, one suite at a time. Other 
 
 ## Capture scheduling and progress
 
-CPU test groups use imported source size. Coverage groups use `tools/coverage_shard.py` and `tools/coverage_costs.json`. Probe output can take much longer than compilation. The scheduler puts the longest estimated capture in the group with the lowest total cost. Each group starts its longest captures first.
+CPU test groups use imported source size. Coverage groups use `tools/coverage_shard.mojo` and `tools/coverage_costs.json`. Probe output can take much longer than compilation. The scheduler puts the longest estimated capture in the group with the lowest total cost. Each group starts its longest captures first.
 
 Ties use the suite path and group number. Every affected suite stays in exactly one group. CI uses eight groups and a budget of 9000 seconds a group. The budget is a hang detector, not a target. Hosted runners differ: one took a quarter longer than another on the same group.
 

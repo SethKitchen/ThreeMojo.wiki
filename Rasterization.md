@@ -54,7 +54,7 @@ A `NORMALS` corner carries its normal in view space, not world space. The normal
 | `check_triangle_state(a, b, c)` | Refuse corners that disagree, or hold a value neither backend knows. |
 | `mip_level(du, dv, width, height)` | The mip level for a texture footprint. |
 | `data_color(r, g, b, a)` | Three channels of data as the light that resolves to their bytes. |
-| `packed_normal(normal)` | A unit normal mapped into zero to one per axis. |
+| `packed_normal(normal)` | A unit normal mapped into zero to one per axis. The function is in `render.packing`. |
 | `packed_depth(z)` | An NDC depth as the gray a `DEPTH` material shows. |
 | `check_alpha_map(texture)` | Refuse an alpha map that is not stored as data. |
 | `check_gradient_map(texture)` | Refuse a toon ramp that is not stored as data. |
@@ -176,7 +176,11 @@ The direction toward the camera is measured from where the camera stands, under 
 
 `rasterize_frame` splits the image into horizontal bands and runs one task per band. Every draw is offered to every band, and a primitive whose rows miss the band is skipped on two integer compares. A band owns its rows outright, so no two threads touch the same pixel and the depth test needs no atomics.
 
-The tasks come from `TaskGroup`. Mojo 1.1 moved that behind an underscore. `std.runtime` keeps only `parallelism_level` and `initialize_runtime` in public view, and nothing public in `std` runs work on a thread pool. So `from std.runtime._asyncrt import TaskGroup` is the one place this project reaches past a leading underscore, and it is what pins the toolchain to an exact version. Mojo 1.0 has no `_asyncrt` and 1.1 has no `asyncrt`, so one source cannot serve both.
+The tasks come from `TaskGroup`. Mojo 1.1 moved that behind an underscore. `std.runtime` keeps only `parallelism_level` and `initialize_runtime` in public view, and nothing public in `std` runs work on a thread pool. So `from std.runtime._asyncrt import TaskGroup` is the one place this project reaches past a leading underscore, and it is what pins the toolchain to an exact version.
+
+Mojo 1.0 has no `_asyncrt`. Mojo 1.1 and 1.2 have no `asyncrt`. So one source cannot serve 1.0 and a later release.
+
+Mojo 1.2 also renamed the keywords. A band task is `__async def`, and Mojo 1.1 cannot parse that.
 
 
 ### Slim corners

@@ -57,7 +57,7 @@ for frame in range(60):
     var image = scene.draw(320, 180, FRAME, True, bed, Angle(-0.72, RADIAN))
 ```
 
-`advance` steps the ripple equation once, then moves the clock. Its `Bool` taps the middle of the ripple window. The step must be finite and nonnegative. The resulting clock must also be finite. A refused step leaves the ripples, clock and step count unchanged.
+`advance` steps the ripple equation once, then moves the clock. Its `Bool` taps the middle of the ripple window. The step must be finite and nonnegative. The resulting clock must also be finite. A refused step leaves the ripples, clock and step count unchanged. A ripple sample that is not finite reads as outside the window.
 
 `draw` makes a picture at the scene's clock and does not change the simulation. Equal steps give equal pictures.
 
@@ -103,7 +103,7 @@ The water shades the pebble bed under the surface, not the scene's geometry unde
 
 `SpectrumResolution` is a power of two from 4 through 256. The still uses 256, the same ocean grid as the page. The patch is 4.6 meters. The mean depth is 1.6 meters. The root-mean-square slope is 0.078. Mipmaps and anisotropy filter the ocean, the caustics and the pebbles.
 
-The caustic grid in the still is 64. The page uses 256.
+The caustic grid in the still is 64. The page uses 256. A side whose texel buffer does not fit in an integer is refused. A ray grid whose vertex buffer does not fit in an integer is refused. A caustic triangle that does not fit in an integer lies past the texture. A pebble image whose texel buffer does not fit in an integer is refused.
 
 ## Frame
 
@@ -111,9 +111,13 @@ The caustic grid in the still is 64. The page uses 256.
 
 ## Sampling and light transport
 
-Texture coordinates name texel centers at `(i + 0.5) / n`, as in WebGL. Bilinear, cubic and mip samples use the same convention. Caustic triangles use a half-open edge rule, so a shared edge receives light once. A flat surface under a vertical sun has unit caustic intensity.
+Texture coordinates name texel centers at `(i + 0.5) / n`, as in WebGL. Bilinear, cubic and mip samples use the same convention. Caustic triangles use a half-open edge rule, so a shared edge receives light once. A flat surface under a vertical sun has unit caustic intensity. An image side above 8388608 pixels measures that center in `Float64`. A surface position that does not fit in an integer repeats, and one that is not finite is flat.
 
-Underwater absorption and ripple lookup follow the refracted sun direction. The sun is not treated as vertical when it is near the horizon. Invalid spectrum and glare sizes are refused before their grids are allocated.
+A pebble coordinate that is not finite is black.
+
+A footprint that is not finite reads the base level. A mip level that does not fit in an integer reads the coarsest level.
+
+Underwater absorption and ripple lookup follow the refracted sun direction. The sun is not treated as vertical when it is near the horizon. Invalid spectrum and glare sizes are refused before their grids are allocated. A glare image below one pixel is refused. A glare coordinate past 2^53 reads the last cell.
 
 ## Shade it on a GPU
 
@@ -129,7 +133,7 @@ Each frame copies the surface, the ripple window and the caustics to the device.
 
 The GPU result is not bit-identical to the CPU result. The device fuses multiplies and adds, and its math functions round differently. A last-bit change can flip an anisotropic tap count, a mip clamp or a noise band. `tests/test_gpu_water.mojo` requires every value to be finite. It requires 98 percent of values within 1 percent of the CPU, 99.5 percent within 10 percent, and none beyond 2.
 
-See [the GPU water report](https://github.com/SethKitchen/ThreeMojo/blob/main/docs/validation/water-gpu-300.md). It measured the GPU before the bloom and the grading moved to the device. On that GPU a 1920 x 1080 shade takes about 41 to 76 milliseconds. A whole water frame then took about 255 milliseconds, because bloom, glare and grading took about 154 on the CPU. A composed scene took about 247. In `compose`, the depth pass, the highlight and blur passes, and the grade and write still run on every logical core.
+See [the GPU water report](https://github.com/SethKitchen/ThreeMojo/blob/37ecbc599777ebfe114679c197c27302ee9f5e1b/docs/validation/water-gpu-300.md). It measured the GPU before the bloom and the grading moved to the device. On that GPU a 1920 x 1080 shade takes about 41 to 76 milliseconds. A whole water frame then took about 255 milliseconds, because bloom, glare and grading took about 154 on the CPU. A composed scene took about 247. In `compose`, the depth pass, the highlight and blur passes, and the grade and write still run on every logical core.
 
 On an Apple M4 Max with Metal, a whole 1920 x 1080 frame of `draw` now takes about 29 milliseconds. A composed scene takes about 174. [C ABI and hosts](C-ABI-and-hosts#speed) has the frame times at other sizes.
 
@@ -159,4 +163,4 @@ This extension draws a CPU still. It is not a shared scene-water object or a val
 
 Set `WaterScene.workers` to control how each pass is cut into tasks. Zero, the default, sizes the cut for every logical core. One runs each pass serially, as one task. A larger count makes more tasks, but the shared thread pool decides how many run at once, so the count is not a thread limit. Every count draws the same picture.
 
-On an AMD Ryzen 9 5900X, a 1920 x 1080 `draw` takes about 1.7 seconds. On one thread it took about 18 seconds. One `advance` takes about 12 milliseconds. The CPU path therefore cannot reach 60 frames per second at that size. See [the water cost report](https://github.com/SethKitchen/ThreeMojo/blob/main/docs/validation/water-cost-300.md) and `bench/water_bench.mojo`.
+On an AMD Ryzen 9 5900X, a 1920 x 1080 `draw` takes about 1.7 seconds. On one thread it took about 18 seconds. One `advance` takes about 12 milliseconds. The CPU path therefore cannot reach 60 frames per second at that size. See [the water cost report](https://github.com/SethKitchen/ThreeMojo/blob/37ecbc599777ebfe114679c197c27302ee9f5e1b/docs/validation/water-cost-300.md) and `bench/water_bench.mojo`.

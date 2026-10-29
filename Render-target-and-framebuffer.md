@@ -19,13 +19,10 @@ A target can take several samples a pixel; see [Multisampled render targets](#mu
 | `FloatColor(srgb=color)` | Decode an sRGB color to linear. Alpha is not decoded. |
 | `FloatColor(of=color)` | Divide each byte by 255 without decoding. |
 | `FloatColor(hex=0xFF8000)` | Decode a 24-bit sRGB value. three.js's `setHex`. |
-| `FloatColor(style="rgb(255, 128, 0)", space=SRGB)` | A color from a CSS string. three.js's `setStyle`. See [CSS strings](#css-strings). |
 | `FloatColor(hue=h, saturation=s, lightness=l, space=LINEAR)` | A color from HSL in the linear working space. three.js's `setHSL`. Pass `space=SRGB` to describe an sRGB color, decoded. The hue wraps. The other two clamp. |
 | `encode() -> Color` | Encode linear light to sRGB bytes, clamped. |
 | `encode_with(bytes) -> Color` | The same bytes as `encode`, read from an `SrgbBytes` table. See [The sRGB table](#the-srgb-table). |
 | `hex() -> Int` | The encoded color as a 24-bit value. three.js's `getHex`. |
-| `hex_string() -> String` | The same value as six lowercase hexadecimal digits. three.js's `getHexString`. |
-| `style(space=SRGB) -> String` | A CSS string: `rgb(r,g,b)`, or `color(srgb-linear r g b)` for `LINEAR`. three.js's `getStyle`. |
 | `hsl(space=LINEAR) -> HSL` | Hue, saturation and lightness of the linear channels. three.js's `getHSL`. Pass `space=SRGB` for those of the encoded color. |
 | `quantize() -> Color` | Bytes without the transfer function, for data. |
 | `premultiplied()`, `unpremultiplied()` | Convert between straight and premultiplied alpha. |
@@ -52,7 +49,7 @@ The table gives the same bytes as `encode`. The encoded byte never falls as the 
 
 ### CSS strings
 
-`render/css_color.mojo` reads and writes CSS color strings, as three.js's `Color` does. `parse_style(style, space=SRGB)` reads every form that three.js's `setStyle` reads:
+`render/css_color.mojo` reads and writes CSS color strings, as three.js's `Color` does. These functions are not methods of `FloatColor`, so a module that only draws does not build the CSS reader. `parse_style(style, space=SRGB)` returns a `FloatColor`. It reads every form that three.js's `setStyle` reads:
 
 - `rgb(255, 0, 0)` and `rgba(255, 0, 0, 0.5)`. Each number is a whole number. A number above 255 becomes 255.
 - `rgb(100%, 0%, 0%)` and `rgba(...)`. Each share is a whole number. A share above 100 becomes 100.
@@ -68,9 +65,11 @@ This port differs from three.js in three ways:
 - The alpha of `rgba` and `hsla` is read and then dropped, as in three.js. The color is opaque.
 - A space is an ASCII space, tab or line break. JavaScript also accepts the Unicode spaces.
 
-`format_style(color, space=SRGB)` and `hex_string(color)` write a color back. `format_style` does not clamp a channel above one or below zero, as three.js does not.
+`format_style(color, space=SRGB)` writes a color back as three.js's `getStyle` does: `rgb(r,g,b)`, or `color(srgb-linear r g b)` for `LINEAR`. `hex_string(color)` writes six lowercase hexadecimal digits, as `getHexString` does. `format_style` does not clamp a channel above one or below zero, as three.js does not. A channel whose rounded value does not fit in an integer is written as `toFixed` writes it.
 
 ## RenderTarget
+
+A width or a height below one is refused. A pixel count that does not fit in an integer is refused.
 
 | Member | Meaning |
 |---|---|
@@ -228,7 +227,7 @@ var target = RenderTarget(WIDTH, HEIGHT, Color(0, 0, 0), FLOAT_TARGET, samples=4
 renderer.render_into(target, scene, assets, camera)
 ```
 
-The samples lie on a regular grid inside each pixel. So the count must be zero, one, or a square: 4, 9 or 16. `check_samples` refuses any other count, and `MAX_SAMPLES` is 16. `sample_grid(samples)` gives the side of the grid.
+The samples lie on a regular grid inside each pixel. So the count must be zero, one, or a square: 4, 9 or 16. `check_samples` refuses any other count, and `MAX_SAMPLES` is 16. `sample_grid(samples)` gives the side of the grid. A count past sixteen still gives a side of four.
 
 `render_into` draws the frame with `Renderer.multisampled(samples)`, a renderer `sample_grid(samples)` times the size. It draws into `multisample_buffer()`, then calls `resolve_samples`. Each sample of that buffer starts as its pixel. Only the pixels inside the scissor are resolved, so a scissored draw keeps the other pixels.
 
@@ -311,7 +310,7 @@ A 2D source region is a `Rect`. A volume source region is a `TexelBox`: a corner
 
 A copy into level zero of a texture with a chain rebuilds the chain with `Texture.regenerate_mipmaps`. three.js calls `generateMipmap` in the same case.
 
-`copy_framebuffer_to_texture` copies a rectangle the size of the texture's level. From a `Framebuffer` it copies the sRGB bytes into a byte texture. The default `SRGB` color space of `framebuffer_texture` reads them back as the light they show. From a `RenderTarget` it copies `attachment(0)`: a byte target fills a byte texture, and a half float or float target fills a float texture.
+`copy_framebuffer_to_texture` copies a rectangle the size of the texture's level. From a `Framebuffer` it copies the sRGB bytes into a byte texture. The default `SRGB` color space of `framebuffer_texture` reads them back as the light they show. From a `RenderTarget` it copies `attachment(0)`: a byte target fills a byte texture, and a half float or float target fills a float texture. A byte target's channel is held from zero to one and rounded to a byte. NaN and positive infinity are 255, and negative infinity is zero.
 
 `GpuRenderer.copy_framebuffer_to_texture(texture, position, level)` does the same copy from the device's image. See [GPU backend](GPU-backend#gpurenderer).
 
@@ -356,7 +355,7 @@ Bit-for-bit equality with another implementation is not promised, because `exp2`
 
 The pixel layout is row-major RGBA from the top, the same as a `Texture`. An image this renderer produces can be fed back in as a texture.
 
-Every accessor raises for a coordinate outside the image.
+A width or a height below one is refused. A byte count that does not fit in an integer is refused. Every accessor raises for a coordinate outside the image.
 
 ## Why
 

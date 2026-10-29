@@ -516,7 +516,7 @@ A function that a GPU kernel calls must not call `std.math.atan` or `atan2`. The
 
 `generate_uuid(rng)` is three.js's `generateUUID`, with the numbers from a `SeededRandom`.
 
-`quaternion_from_proper_euler(a, b, c, order)` is three.js's `setQuaternionFromProperEuler`. `order` is a `ProperEulerOrder`: `PROPER_XYX`, `PROPER_YZY`, `PROPER_ZXZ`, `PROPER_XZX`, `PROPER_YXY` or `PROPER_ZYZ`. An invalid one raises; three.js warns.
+`quaternion_from_proper_euler(a, b, c, order)` is three.js's `setQuaternionFromProperEuler`. It is in `math/quaternion.mojo`, beside the type it returns. `order` is a `ProperEulerOrder`: `PROPER_XYX`, `PROPER_YZY`, `PROPER_ZXZ`, `PROPER_XZX`, `PROPER_YXY` or `PROPER_ZYZ`. An invalid one raises; three.js warns.
 
 `normalize(value, component)` and `denormalize(value, component)` convert between a number and a stored integer. `component` is a `ComponentType`, such as `UINT8_COMPONENT`. three.js reads it from the typed array.
 
@@ -527,6 +527,8 @@ The floor accepts every positive `Int`, including `Int.MAX`.
 `SeededRandom(seed)` is three.js's Mulberry32 generator. `next()` returns a number from zero up to one. `float_in(low, high)`, `float_spread(spread)` and `int_in(low, high)` are three.js's `randFloat`, `randFloatSpread` and `randInt`. The same seed gives the same numbers as three.js's `seededRandom`, on every platform. The core generator and Clearwater share one 32-bit step in `math/random.mojo`.
 
 For finite bounds with `low < high`, `float_in` returns a finite value at least `low` and below `high`. Equal finite bounds return that bound. Each call uses one draw. The conversion handles intervals whose width overflows and clamps rounding at the upper end. `Vector2.random` and `Vector3.random` use this same conversion for each component.
+
+An `int_in` range whose width does not fit in an integer still draws inside the range.
 
 ### Periodic scalar helpers
 

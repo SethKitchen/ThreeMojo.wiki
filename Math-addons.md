@@ -90,7 +90,7 @@ An `Octree` sorts triangles into nested boxes. A game builds it from a level onc
 | Member | Meaning |
 |---|---|
 | `add_triangle(t)`, `build()` | Add triangles, then cut the boxes. |
-| `from_graph_node(scene, assets, node)` | Add the meshes at and below a node, in world space, and build. |
+| `from_graph_node(octree, scene, assets, node)` | Add the meshes at and below a node, in world space, and build. It is in `core/scene_octree.mojo`, so the tree does not depend on the scene graph. |
 | `capsule_intersect(c)`, `sphere_intersect(s)` | The push that moves a collider out of the level, or None. |
 | `ray_intersect(ray)` | The nearest triangle a ray meets from its front, or None. |
 | `ray_triangles`, `sphere_triangles`, `capsule_triangles` | The triangles a shape can reach, each once. |
@@ -142,7 +142,7 @@ Positive triangle weights must keep finite, nonzero intervals in the `Float32` d
 
 ## Color maps
 
-`Lut(name, count)` samples a color map at `count + 1` points. `get_color(value)` gives the nearest sample for a value between `min_v` and `max_v`.
+`Lut(name, count)` samples a color map at `count + 1` points. `get_color(value)` gives the nearest sample for a value between `min_v` and `max_v`. A step count above 16777216 is refused. A later step count below one or above 16777216 is refused when the color or the canvas is read. A step count that does not match the samples is refused.
 
 | Member | Meaning |
 |---|---|

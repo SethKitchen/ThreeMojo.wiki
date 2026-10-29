@@ -65,6 +65,7 @@ old captures must not be reused as evidence for a new source or cache scope.
 controls. `make test-coverage-tool` keeps all existing raw protocol checks and
 adds native cold/warm phase, argv, complete-vector and Linux transport-fault
 controls. The new native tests retain the five-second per-test limit.
+`tools/check_coverage_hit_profile.mojo` runs the cold and warm profile checks.
 
 The local pilot used published production source and full 908-module
 instrumentation with an explicit x86-64-v3 target. Its 1,776.6-second capture
@@ -101,13 +102,9 @@ for y in range(self.height):  # pragma: no branch
 
 Use the pragma only when the other outcome is provably unreachable.
 
-The maintained coverage pipeline also records conservative constant-loop
-proofs without adding pragmas. An independently verified literal range or list
-can have one required outcome and one explicitly impossible outcome. Dynamic
-or uncertain loops still require both. The report retains the original
-potential denominator and lists every impossible classification. See
-[constant-loop outcome proofs](Coverage-tool#constant-loop-outcome-proofs)
-for the supported subset and source/capture binding rules.
+A loop over a literal nonempty `range` or list needs no pragma. Dynamic loops
+still require both outcomes. See
+[loops that cannot be empty](Coverage-tool#loops-that-cannot-be-empty).
 
 ## Raise the time budget
 

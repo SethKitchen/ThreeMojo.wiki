@@ -21,6 +21,7 @@ Get a task done.
 - [Measure coverage](How-to-measure-coverage)
 - [Measure examples](How-to-measure-examples)
 - [Add a feature](How-to-add-a-feature)
+- [Add a scanned building](How-to-add-a-scanned-building)
 - [Write documentation](How-to-write-documentation)
 
 ## Reference
@@ -62,6 +63,7 @@ Look something up.
 - [Compute nodes](Compute-nodes)
 - [Progressive light map](Progressive-light-map)
 - [Gaussian splats](Gaussian-splats)
+  - [GPU splats](GPU-splats)
 - [Voxel global illumination](Voxel-global-illumination)
 - [SVG renderer](SVG-renderer)
 - [Image files](Image-files)
@@ -99,6 +101,12 @@ Look something up.
   - [Frame analysis](Frame-analysis)
   - [Shell analysis](Shell-analysis)
   - [Building energy](Building-energy)
+  - [Construction kits](Construction-kits)
+  - [Bearing walls](Bearing-walls)
+  - [Scanned buildings](Scanned-buildings)
+  - [SOG files](SOG-files)
+  - [Cleaning and orienting scans](Cleaning-and-orienting-scans)
+  - [Walking through a scan](Walking-through-a-scan)
 - [CARLA](CARLA)
   - [CARLA geometry](CARLA-geometry)
   - [CARLA maps](CARLA-maps)
@@ -133,10 +141,15 @@ Look something up.
 - [Genome](Genome)
 - [Game humanoid](Game-humanoid)
 - [Humanoid fidelity](Humanoid-fidelity)
+- [Mixamo animations](Mixamo-animations)
 - [Audio-aligned game faces](Audio-aligned-game-faces)
 - [Converted assets](Converted-assets)
 - [Mesh quality](Mesh-quality)
 - [Segment inertia](Segment-inertia)
+- [Garments](Garments)
+- [Outfits and armor](Outfits-and-armor)
+- [Cloth and spring bones](Cloth-and-spring-bones)
+- [Attire estimates](Attire-estimates)
 
 ## Explanation
 
@@ -157,6 +170,7 @@ Understand why.
 - [Why the CPU renderer uses bands](Why-the-CPU-renderer-uses-bands)
 - [Why the PNG reader checks structure](Why-the-PNG-reader-checks-structure)
 - [Why extensions sit beside the port](Why-extensions-sit-beside-the-port)
+- [Why scans become building models](Why-scans-become-building-models)
 - [The CUDA teardown hang](The-CUDA-teardown-hang)
 - [The Mojo compiler hang](The-Mojo-compiler-hang)
 
